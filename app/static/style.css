@@ -296,6 +296,7 @@ details.card[open] > summary::before { content: "▾ "; }
 .chain { display: flex; gap: 1rem; flex-wrap: wrap; margin-top: .4rem; color: var(--ink-2); }
 .actions { display: flex; gap: .5rem; flex-wrap: wrap; margin-top: .7rem; }
 .layout-2 { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 1rem; align-items: start; }
+.col-main { min-width: 0; }
 .col-side { position: sticky; top: 92px; }
 .pre-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .pre-text.quote { border-left: 3px solid var(--warn); padding: .3rem .8rem; background: var(--warn-soft); border-radius: 0 6px 6px 0; }
@@ -377,7 +378,7 @@ table.diff td { padding: 0 .8rem; white-space: pre; tab-size: 4; }
 
 /* ---------- 移动端 ---------- */
 @media (max-width: 860px) {
-  .layout-2 { grid-template-columns: 1fr; }
+  .layout-2 { grid-template-columns: minmax(0, 1fr); }
   .col-side { position: static; }
   .layout-2.live .col-side { order: -1; }
   .progress-card .events { max-height: 220px; }
@@ -413,3 +414,70 @@ table.diff td { padding: 0 .8rem; white-space: pre; tab-size: 4; }
 .help-table th, .help-table td { text-align: left; vertical-align: top; padding: .55rem .6rem; border-bottom: 1px solid var(--line); }
 .help-table th { color: var(--muted); font-weight: 600; white-space: nowrap; }
 .help-table td:first-child, .help-table td:last-child { white-space: nowrap; }
+
+/* 我的模型 */
+.model-ways { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 1rem; margin-bottom: 1rem; }
+.model-ways .card { margin: 0; }
+.inline-form { display: flex; align-items: flex-end; gap: .6rem; flex-wrap: wrap; margin: .5rem 0; }
+.inline-form label { flex: 0 1 260px; }
+.warn-text { color: var(--warn); font-weight: 600; }
+.err-text { color: var(--err); }
+.device-flow { border-color: color-mix(in srgb, var(--accent) 35%, var(--line)); }
+.device-flow ol { padding-left: 1.3em; line-height: 1.9; }
+.user-code { font-size: 1.35rem; letter-spacing: .12em; padding: .15rem .5rem; background: var(--accent-soft); color: var(--accent); border-radius: 6px; }
+
+/* PDF 预览与批注 */
+.seg button { padding: .35rem .85rem; color: var(--ink-2); font: inherit; font-size: .88rem; border: 0; border-right: 1px solid var(--line); background: none; cursor: pointer; }
+.seg button:last-child { border-right: 0; }
+.seg button.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.pdfv .pdf-tabs { margin-bottom: .6rem; }
+.pdfv-bar { display: flex; align-items: center; justify-content: space-between; gap: .6rem; flex-wrap: wrap; margin-bottom: .5rem; }
+.pdfv-tools { display: inline-flex; gap: .35rem; }
+.pdfv-pages { height: 74vh; min-height: 420px; overflow: auto; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--surface-2); padding: 12px; display: flex; flex-direction: column; align-items: safe center; gap: 12px;
+  scrollbar-gutter: stable; overflow-x: auto; }
+.pdfv-loading { margin: 2rem auto; }
+.pdfv-page { position: relative; flex: none; background: #fff; box-shadow: 0 1px 4px rgba(20, 40, 70, .14); }
+.pdfv-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.pdfv-num { position: absolute; right: 6px; bottom: 4px; font-size: .72rem; color: #8a94a3; z-index: 3; pointer-events: none; }
+.pdfv-hl { position: absolute; inset: 0; z-index: 1; pointer-events: none; }
+.pdfv-mark { position: absolute; background: rgba(255, 196, 61, .38); border-bottom: 2px solid rgba(214, 140, 0, .75); border-radius: 2px; }
+.pdfv-mark.done { background: rgba(120, 170, 130, .22); border-bottom-color: rgba(70, 140, 90, .55); }
+.pdfv-mark.flash { animation: pdfv-flash 1.2s ease 2; }
+@keyframes pdfv-flash { 50% { background: rgba(255, 140, 0, .7); } }
+.pdfv-pin { position: absolute; z-index: 5; box-shadow: 0 3px 10px rgba(20, 40, 70, .2); }
+.pdfv-pop { position: absolute; left: 50%; transform: translateX(-50%); z-index: 6; width: min(420px, 92%); margin: 0;
+  padding: .7rem; display: flex; flex-direction: column; gap: .5rem; box-shadow: 0 8px 28px rgba(20, 40, 70, .22);
+  background: var(--surface); backdrop-filter: none; }
+.pdfv-pop textarea { width: 100%; }
+.pdfv-pop-row { display: flex; gap: .4rem; align-items: center; flex-wrap: wrap; }
+.pdfv-anns { margin-top: 1rem; }
+.pdfv-anns h3 { margin: 0; font-size: 1rem; }
+.ann-list { list-style: none; padding: 0; margin: .4rem 0 0; display: flex; flex-direction: column; gap: .5rem; }
+.ann-item { border: 1px solid var(--line); border-radius: 10px; padding: .55rem .75rem; background: var(--surface); }
+.ann-item.done { opacity: .62; }
+.ann-meta { display: flex; align-items: center; gap: .35rem; flex-wrap: wrap; font-size: .82rem; color: var(--muted); }
+.ann-meta input[type=checkbox] { width: 1.05rem; height: 1.05rem; min-height: 0; margin: 0 .2rem 0 0; padding: 0; flex: none; accent-color: var(--accent); }
+.ann-page { border: 0; background: var(--accent-soft); color: var(--accent); font: inherit; font-weight: 600; border-radius: 6px; padding: .05rem .45rem; cursor: pointer; }
+.ann-status { margin-left: auto; }
+.ann-quote { margin: .35rem 0 0; padding: .1rem 0 .1rem .6rem; border-left: 3px solid rgba(214, 140, 0, .6); color: var(--ink-2); font-size: .88rem;
+  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.ann-comment { margin: .35rem 0 0; white-space: pre-wrap; }
+.ann-acts { display: flex; gap: .9rem; margin-top: .3rem; font-size: .85rem; }
+@media (max-width: 600px) {
+  .pdfv-pages { height: 66vh; min-height: 320px; padding: 6px; }
+}
+
+/* PDF.js 文字层（摘自 pdfjs-dist 4.10 web/pdf_viewer.css，Apache-2.0） */
+.textLayer { position: absolute; text-align: initial; inset: 0; overflow: clip; opacity: 1; line-height: 1;
+  -webkit-text-size-adjust: none; text-size-adjust: none; forced-color-adjust: none; transform-origin: 0 0;
+  caret-color: CanvasText; z-index: 2; }
+.textLayer :is(span, br) { color: transparent; position: absolute; white-space: pre; cursor: text; transform-origin: 0% 0%; }
+.textLayer > :not(.markedContent), .textLayer .markedContent span:not(.markedContent) { z-index: 1; }
+.textLayer span.markedContent { top: 0; height: 0; }
+.textLayer ::selection { background: rgba(23, 78, 153, .28); }
+.textLayer br::selection { background: transparent; }
+.textLayer .endOfContent { display: block; position: absolute; inset: 100% 0 0; z-index: 0; cursor: default; user-select: none; }
+.textLayer.selecting .endOfContent { top: 0; }
+.nav a { white-space: nowrap; }
+.pdfv-anns .card-head .btn { max-width: 100%; white-space: normal; text-align: left; }

@@ -18,6 +18,7 @@ from . import pipelines
 from .bookrepo import BookRepo, RepoError, branch_name
 from .config import Settings
 from .db import ARTIFACT_KINDS, DB
+from .model_creds import CredStore, describe
 from .pipelines.base import RESULT_STATUSES, Ctx, PipelineCancelled, Result
 
 log = logging.getLogger("booksmith.worker")
@@ -53,6 +54,7 @@ class Worker:
         self.settings = settings
         self.db = db
         self.repo = repo
+        self.creds = CredStore(settings.credentials_dir)
         self._wake = threading.Event()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -130,8 +132,18 @@ class Worker:
 
         out_dir = self.settings.tasks_dir / str(tid)
         out_dir.mkdir(parents=True, exist_ok=True)
+        owner = task["user_id"]
+        cred = self.creds.get(owner)
+        if cred:
+            logf("worker", f"使用提交人自己的模型：{describe(cred)}")
+        elif self.settings.pipelines == "real" and self.settings.shared_model_for != "all":
+            u = db.get_user(owner)
+            if not u or u["role"] != "admin":
+                self._finish_failed(tid, "提交人还没有配置自己的模型。请先在「我的模型」里填 API Key 或登录账号，再重新提交。")
+                return
         ctx = Ctx(task=task, workdir=workdir, out_dir=out_dir,
-                  log=lambda step, msg: logf(step, msg), cancelled=cancelled)
+                  log=lambda step, msg: logf(step, msg), cancelled=cancelled,
+                  model=cred, save_model=lambda c: self.creds.save(owner, c))
 
         try:
             result = pipeline.run(ctx)

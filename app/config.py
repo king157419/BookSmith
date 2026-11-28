@@ -46,6 +46,8 @@ class Settings:
     start_worker: bool = True        # 测试时关掉，手动调用 worker.run_once()
     max_upload_bytes: int = 50 * 1024 * 1024
     default_quota: int = 10
+    # 谁可以用服务器 .env 里的模型密钥：admin（默认，成员必须在「我的模型」里配自己的）| all
+    shared_model_for: str = "admin"
     extra: dict = field(default_factory=dict)
 
     @classmethod
@@ -61,6 +63,7 @@ class Settings:
             secret_key=env.get("SECRET_KEY", ""),
             pipelines=env.get("BOOKSMITH_PIPELINES", "fake").strip() or "fake",
             start_worker=env.get("BOOKSMITH_WORKER", "1") not in ("0", "false", "no"),
+            shared_model_for="all" if env.get("BOOKSMITH_SHARED_MODEL", "").strip().lower() == "all" else "admin",
         )
 
     def __post_init__(self) -> None:
@@ -80,6 +83,11 @@ class Settings:
     @property
     def worktrees_dir(self) -> Path:
         return self.data_dir / "worktrees"
+
+    @property
+    def credentials_dir(self) -> Path:
+        """每人自己的模型密钥 / 账号登录信息（0600 JSON，一人一个文件，不进数据库）。"""
+        return self.data_dir / "credentials"
 
     def ensure_dirs(self) -> None:
         for d in (self.data_dir, self.tasks_dir, self.worktrees_dir):

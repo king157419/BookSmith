@@ -40,6 +40,10 @@ class Ctx:
     out_dir: Path                      # 本任务产物目录（DATA_DIR/tasks/<id>/）
     log: Callable[[str, str], None]    # log(step, message)
     cancelled: Callable[[], bool]
+    # 提交人自己的模型（app/model_creds.py 的凭据 dict）；None 表示用服务器 .env 里的模型
+    model: dict | None = None
+    # 账号登录（ChatGPT）运行后令牌会轮换：OpenCodeRunner 用它把新的 auth 条目存回去
+    save_model: Callable[[dict], None] | None = None
 
 
 @dataclass

@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block title %}书稿批注{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>书稿批注</h1>
+    <p class="muted">看当前的全书，哪里不满意就选中那段文字写批注。攒够了，勾选几条，一键生成一个「维护」任务让智能体去改。</p>
+  </div>
+</div>
+
+{% if art %}
+<section class="card">
+  <p class="small muted">这是最近一次合并后编出来的全书（来自任务 <a href="{{ base }}/tasks/{{ art.task_id }}">#{{ art.task_id }} {{ book_task.title if book_task }}</a>，{{ art.created_at|ts }}）。所有人都能看到全部批注。</p>
+  {% set pdfs = [art] %}
+  {% set pdf_mode = 'book' %}
+  {% include "_pdfviewer.html" %}
+</section>
+{% if older %}
+<section class="card">
+  <h2>旧版本上还没处理的批注</h2>
+  <p class="small muted">这些批注写在更早的全书上，页码可能已经变了，以引用的原文为准。</p>
+  <ul class="ann-list">
+    {% for a in older %}
+    <li class="ann-item">
+      <div class="ann-meta"><span class="ann-page">第 {{ a.page }} 页</span> {{ a.username }} · {{ a.created_at|ts }} · <a href="{{ base }}/tasks/{{ a.task_id }}">任务 #{{ a.task_id }} 的全书</a></div>
+      {% if a.quote %}<blockquote class="ann-quote">{{ a.quote }}</blockquote>{% endif %}
+      <p class="ann-comment">{{ a.comment }}</p>
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+{% else %}
+<section class="card">
+  <p>还没有可以批注的全书。等第一个「维护」或「新章撰写」任务通过并合并后，这里就会显示最新的全书 PDF。</p>
+  <p class="small muted">在那之前，也可以在任意任务页的 PDF 预览里选中文字写批注。</p>
+</section>
+{% endif %}
+{% endblock %}

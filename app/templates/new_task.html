@@ -9,8 +9,11 @@
   </div>
 </div>
 {{ form_error(error) }}
+{% if model_missing %}<div class="flash flash-warn" role="status">你还没有配置自己的模型，提交前先去 <a href="{{ base }}/me/model">我的模型</a> 填 API Key 或登录账号。</div>{% endif %}
 <form method="post" action="{{ base }}/tasks/new" enctype="multipart/form-data" class="form card" data-kind-form>
   {{ csrf_field() }}
+  {% if form.annotation_ids %}<input type="hidden" name="annotation_ids" value="{{ form.annotation_ids }}">
+  <p class="small muted">需求已按你选的批注写好，可以再补充。提交后这些批注会标记为「已转任务」。</p>{% endif %}
   <fieldset class="kind-picker">
     <legend>选择能力</legend>
     {% for k in KINDS %}

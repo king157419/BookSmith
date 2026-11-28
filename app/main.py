@@ -26,7 +26,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.datastructures import FormData, UploadFile
 
-from . import auth, pipelines
+from . import auth, model_creds, pipelines
 from .bookrepo import BookRepo, RepoError
 from .config import Settings, load_dotenv
 from .db import ACTIVE_STATUSES, DB, KINDS, TZ, parse_ts
@@ -127,6 +127,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     repo = BookRepo(settings.book_repo_dir, settings.worktrees_dir,
                     settings.book_base_branch, settings.book_git_remote)
     worker = Worker(settings, db, repo)
+    creds = worker.creds
+    flows = model_creds.DeviceFlows()
     limiter = auth.LoginLimiter()
 
     @asynccontextmanager
@@ -171,7 +173,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     env = templates.env
     env.globals.update(base=BASE, STATUS_LABELS=STATUS_LABELS, KIND_LABELS=KIND_LABELS,
                        KIND_HINTS=KIND_HINTS, ROLE_LABELS=ROLE_LABELS, KINDS=KINDS,
-                       SLIDE_STYLES=SLIDE_STYLES)
+                       SLIDE_STYLES=SLIDE_STYLES, KEY_PRESETS=model_creds.KEY_PRESETS,
+                       COPILOT_MODELS=model_creds.COPILOT_MODELS, CHATGPT_MODELS=model_creds.CHATGPT_MODELS,
+                       # 静态文件版本号：更新部署后浏览器不会用旧的 app.js / style.css
+                       asset_v=str(int(max(f.stat().st_mtime for f in (APP_DIR / "static").glob("*.*")))))
     env.filters["markdown"] = render_markdown
     env.filters["ts"] = lambda s: (s or "")[:16].replace("T", " ")
     env.filters["filesize"] = _filesize
@@ -226,6 +231,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def can_edit(user: dict, task: dict) -> bool:
         """取消、确认大纲、打回重做：只有任务提交人和管理员可以。"""
         return user["role"] == "admin" or task["user_id"] == user["id"]
+
+    def model_missing(user_id: int) -> bool:
+        """真实流水线 + 只许管理员用服务器密钥时，成员必须先配自己的模型。"""
+        if settings.pipelines != "real" or settings.shared_model_for == "all":
+            return False
+        u = db.get_user(user_id)
+        return bool(u) and u["role"] != "admin" and creds.get(user_id) is None
+
+    NEED_MODEL = "请先在「我的模型」里填自己的 API Key，或登录 GitHub Copilot / ChatGPT 账号。"
 
     def load_task(user: dict, task_id: int, edit: bool = False) -> dict:
         task = db.get_task(task_id)
@@ -456,13 +470,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         })
 
     @app.get("/tasks/new")
-    async def new_task_page(request: Request, kind: str = "maintain"):
+    async def new_task_page(request: Request, kind: str = "maintain", ann: str = ""):
         user = require_user(request)
         used = db.tasks_created_today(user["id"])
+        form = {"kind": kind if kind in KINDS else "maintain", "count": 10}
+        ids = [int(x) for x in ann.split(",") if x.strip().isdigit()][:100]
+        anns = [a for a in db.annotations_by_ids(ids) if a["status"] == "open"]
+        if anns:
+            form.update(kind="maintain", title="按批注修改书稿",
+                        request=annotations_text(anns, "请按下面这些批注修改书稿（页码是批注时那版全书 PDF 的页码，"
+                                                       "以引用的原文为准定位）："),
+                        annotation_ids=",".join(str(a["id"]) for a in anns))
         return render(request, "new_task.html", {
-            "form": {"kind": kind if kind in KINDS else "maintain", "count": 10},
-            "used_today": used, "quota": user["daily_quota"],
-            "max_upload": _filesize(settings.max_upload_bytes),
+            "form": form, "used_today": used, "quota": user["daily_quota"],
+            "max_upload": _filesize(settings.max_upload_bytes), "model_missing": model_missing(user["id"]),
         })
 
     @app.post("/tasks/new")
@@ -470,7 +491,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         user = require_user(request)
         form = await read_form(request, settings.max_upload_bytes)
         values = {k: str(form.get(k, "")).strip()
-                  for k in ("kind", "title", "request", "chapter", "count", "style", "pages", "sections")}
+                  for k in ("kind", "title", "request", "chapter", "count", "style", "pages", "sections",
+                            "annotation_ids")}
         used = db.tasks_created_today(user["id"])
         page_ctx = {"form": values, "used_today": used, "quota": user["daily_quota"],
                     "max_upload": _filesize(settings.max_upload_bytes)}
@@ -523,6 +545,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             params["sections"] = values["sections"]
         if used >= user["daily_quota"]:
             return fail(f"今天的任务额度已用完（{used}/{user['daily_quota']}），明天再来或联系管理员。", 429)
+        if model_missing(user["id"]):
+            return fail(NEED_MODEL)
 
         uploads = [f for f in form.getlist("attachments") if isinstance(f, UploadFile) and f.filename]
         total = 0
@@ -548,6 +572,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         tid = db.create_task(user_id=user["id"], kind=kind, title=title, request=req_text, params=params)
         db.add_event(tid, "提交", f"{user['username']} 提交了任务")
+        ann_ids = [int(x) for x in values["annotation_ids"].split(",") if x.strip().isdigit()][:100]
+        for a in db.annotations_by_ids(ann_ids):
+            if a["status"] == "open":
+                db.update_annotation(a["id"], status="used", used_in_task=tid)
         worker.wake()
         return redirect(f"/tasks/{tid}", "任务已提交，正在排队。", request)
 
@@ -578,6 +606,161 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "merge_info": merge_info,
             "attachments": task["params"].get("attachments", []),
         })
+
+    # ------------------------------------------------------- 我的模型
+    def model_page(request: Request, user: dict, error: str | None = None, status_code: int = 200,
+                   form: dict | None = None):
+        cred = creds.get(user["id"])
+        flow = flows.get(user["id"])
+        return render(request, "model.html", {
+            "cred": cred, "cred_text": model_creds.describe(cred),
+            "flow": {"kind": flow["kind"], "user_code": flow["user_code"],
+                     "verify_url": flow["verify_url"]} if flow else None,
+            "error": error, "form": form or {}, "is_admin": user["role"] == "admin",
+            "must_configure": settings.pipelines == "real" and settings.shared_model_for != "all",
+        }, status_code)
+
+    @app.get("/me/model")
+    async def my_model(request: Request):
+        return model_page(request, require_user(request))
+
+    @app.post("/me/model/key")
+    async def my_model_key(request: Request):
+        user = require_user(request)
+        form = await read_form(request)
+        vals = {k: str(form.get(k, "")).strip() for k in ("preset", "model_id", "api_key", "base_url")}
+        try:
+            cred = model_creds.build_key_cred(vals["preset"], vals["model_id"], vals["api_key"], vals["base_url"])
+            note = await asyncio.to_thread(model_creds.test_key, cred)
+        except model_creds.CredError as e:
+            vals.pop("api_key")
+            return model_page(request, user, str(e), 400, vals)
+        creds.save(user["id"], cred)
+        return redirect("/me/model", f"已保存：{model_creds.describe(cred)}（{note}）。之后你提交的任务都用它。", request)
+
+    @app.post("/me/model/login/{kind}")
+    async def my_model_login(request: Request, kind: str):
+        user = require_user(request)
+        await read_form(request)
+        if kind not in ("copilot", "chatgpt"):
+            raise HTTPException(404, "不支持的登录方式。")
+        try:
+            await asyncio.to_thread(flows.start, user["id"], kind)
+        except model_creds.CredError as e:
+            return model_page(request, user, str(e), 502)
+        return redirect("/me/model")
+
+    @app.post("/me/model/login-cancel")
+    async def my_model_login_cancel(request: Request):
+        user = require_user(request)
+        await read_form(request)
+        flows.cancel(user["id"])
+        return redirect("/me/model")
+
+    @app.get("/api/me/model/poll")
+    async def my_model_poll(request: Request):
+        user = require_api_user(request)
+        state, cred, msg = await asyncio.to_thread(flows.poll, user["id"])
+        if state == "done" and cred:
+            default = model_creds.COPILOT_MODELS[0] if cred["mode"] == "copilot" else model_creds.CHATGPT_MODELS[1]
+            cred["model"] = f"{cred['provider']}/{default}"
+            creds.save(user["id"], cred)
+            msg = f"登录成功：{model_creds.describe(cred)}"
+        return {"state": state, "message": msg}
+
+    @app.post("/me/model/choose")
+    async def my_model_choose(request: Request):
+        user = require_user(request)
+        form = await read_form(request)
+        cred = creds.get(user["id"])
+        model_id = str(form.get("model_id", "")).strip()
+        if not cred or cred["mode"] not in ("copilot", "chatgpt"):
+            return redirect("/me/model", "请先登录账号。", request, "error")
+        if not model_id or len(model_id) > 80 or any(c.isspace() for c in model_id):
+            return redirect("/me/model", "模型 ID 格式不对。", request, "error")
+        cred["model"] = f"{cred['provider']}/{model_id}"
+        creds.save(user["id"], cred)
+        return redirect("/me/model", f"已改用 {model_id}。", request)
+
+    @app.post("/me/model/delete")
+    async def my_model_delete(request: Request):
+        user = require_user(request)
+        await read_form(request)
+        creds.delete(user["id"])
+        flows.cancel(user["id"])
+        return redirect("/me/model", "已删除你保存的模型配置。", request)
+
+    # ------------------------------------------------------- 书稿与批注
+    @app.get("/book")
+    async def book_page(request: Request):
+        require_user(request)
+        art = db.latest_book_pdf()
+        return render(request, "book.html", {
+            "art": art, "older": db.open_book_annotations_elsewhere(art["id"]) if art else [],
+            "book_task": db.get_task(art["task_id"]) if art else None,
+        })
+
+    def ann_json(a: dict, user: dict) -> dict:
+        return {"id": a["id"], "page": a["page"], "quote": a["quote"], "comment": a["comment"],
+                "rects": a["rects"], "status": a["status"], "username": a["username"],
+                "used_in_task": a.get("used_in_task"),
+                "created_at": (a["created_at"] or "")[:16].replace("T", " "),
+                "can_delete": user["role"] == "admin" or a["user_id"] == user["id"]}
+
+    def load_pdf_artifact(user: dict, artifact_id: int) -> dict:
+        art = db.get_artifact(artifact_id)
+        if art is None or art["kind"] != "pdf":
+            raise HTTPException(404, "PDF 不存在。")
+        load_task(user, art["task_id"])
+        return art
+
+    @app.get("/api/artifacts/{artifact_id}/annotations")
+    async def ann_list(request: Request, artifact_id: int):
+        user = require_api_user(request)
+        load_pdf_artifact(user, artifact_id)
+        return {"annotations": [ann_json(a, user) for a in db.list_annotations(artifact_id)]}
+
+    @app.post("/api/artifacts/{artifact_id}/annotations")
+    async def ann_create(request: Request, artifact_id: int):
+        user = require_api_user(request)
+        form = await read_form(request)
+        load_pdf_artifact(user, artifact_id)
+        quote_ = " ".join(str(form.get("quote", "")).split())[:2000]
+        comment = str(form.get("comment", "")).strip()[:4000]
+        try:
+            page = int(str(form.get("page", "0")))
+            rects = json.loads(str(form.get("rects", "[]")))
+            assert 1 <= page <= 5000 and isinstance(rects, list) and len(rects) <= 200
+            rects = [[round(float(v), 5) for v in r] for r in rects if isinstance(r, list) and len(r) == 4]
+        except (ValueError, AssertionError, TypeError):
+            raise HTTPException(400, "批注位置无效。")
+        if not comment:
+            raise HTTPException(400, "请写批注内容。")
+        aid = db.add_annotation(artifact_id=artifact_id, user_id=user["id"], page=page, quote=quote_,
+                                comment=comment, rects=rects)
+        return {"annotation": ann_json(db.get_annotation(aid), user)}
+
+    @app.post("/api/annotations/{ann_id}/delete")
+    async def ann_delete(request: Request, ann_id: int):
+        user = require_api_user(request)
+        await read_form(request)
+        a = db.get_annotation(ann_id)
+        if a is None:
+            raise HTTPException(404, "批注不存在。")
+        if user["role"] != "admin" and a["user_id"] != user["id"]:
+            raise HTTPException(403, "只能删除自己的批注。")
+        db.delete_annotation(ann_id)
+        return {"ok": True}
+
+    @app.post("/api/annotations/{ann_id}/resolve")
+    async def ann_resolve(request: Request, ann_id: int):
+        user = require_api_user(request)
+        await read_form(request)
+        a = db.get_annotation(ann_id)
+        if a is None:
+            raise HTTPException(404, "批注不存在。")
+        db.update_annotation(ann_id, status="resolved" if a["status"] == "open" else "open")
+        return {"ok": True, "status": "resolved" if a["status"] == "open" else "open"}
 
     @app.post("/tasks/{task_id}/cancel")
     async def task_cancel(request: Request, task_id: int):
@@ -660,6 +843,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             used = db.tasks_created_today(user["id"])
             if used >= user["daily_quota"]:
                 return redirect(f"/tasks/{task_id}", "今天的任务额度已用完，不能再提意见重做。", request, "error")
+        if model_missing(task["user_id"]):
+            return redirect(f"/tasks/{task_id}", "提交人还没有配置自己的模型。" + NEED_MODEL, request, "error")
         if not db.update_task(task_id, expect_status="awaiting_review", status="rejected", feedback=feedback):
             return redirect(f"/tasks/{task_id}", "任务状态已变化，请刷新。", request, "error")
         child = db.create_task(user_id=task["user_id"], kind=task["kind"], title=task["title"],
@@ -830,6 +1015,15 @@ def _json_or_none(text):
         return json.loads(text) if text else None
     except (TypeError, ValueError):
         return None
+
+
+def annotations_text(anns: list[dict], head: str) -> str:
+    """把批注整理成给智能体看的修改意见（新建维护任务、打回重做都用这个格式）。"""
+    lines = [head, ""]
+    for i, a in enumerate(anns, 1):
+        q = a["quote"] if len(a["quote"]) <= 200 else a["quote"][:200] + "……"
+        lines.append(f"{i}. 第 {a['page']} 页「{q}」：{a['comment']}（{a['username']}）")
+    return "\n".join(lines)
 
 
 def _filesize(n) -> str:

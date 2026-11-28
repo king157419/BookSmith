@@ -38,8 +38,8 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from ..base import Ctx, PipelineCancelled
-from .common import (DEFAULT_EXCLUDES, Usage, _kill_tree, booksmith_home, data_dir, ensure_excludes,
-                     env_path, int_env, mask, skills_dir, truncate)
+from .common import (DEFAULT_EXCLUDES, Usage, _kill_tree, add_secret, booksmith_home, data_dir,
+                     ensure_excludes, env_path, int_env, mask, skills_dir, truncate)
 
 WEBSEARCH_SCRIPT = "/app/scripts/websearch.py"
 WEBSEARCH_RULES = (f"python3 {WEBSEARCH_SCRIPT} search *", f"python3 {WEBSEARCH_SCRIPT} extract *")
@@ -78,11 +78,23 @@ class OpenCodeRunner:
         self.workdir = Path(ctx.workdir)
         bundled_config = booksmith_home() / "opencode" / "opencode.json"
         self.config = env_path("BOOKSMITH_OPENCODE_CONFIG", bundled_config).resolve()
-        selected = model or os.environ.get("BOOKSMITH_MODEL", "").strip()
-        self.base_url = os.environ.get("BOOKSMITH_MODEL_BASE_URL", "").strip()
-        # 旧部署只配了 DEEPSEEK_API_KEY：默认 DeepSeek 时沿用它
-        self.api_key = (os.environ.get("BOOKSMITH_MODEL_API_KEY", "").strip()
-                        or (os.environ.get("DEEPSEEK_API_KEY", "").strip() if not selected or selected.startswith("deepseek/") else ""))
+        # 提交人自己的模型（「我的模型」页面配置）优先；没有就用服务器 .env 里的
+        self.cred = getattr(ctx, "model", None) or None
+        self.save_cred = getattr(ctx, "save_model", None)
+        self.oauth = self.cred if self.cred and self.cred.get("mode") in ("copilot", "chatgpt") else None
+        if self.cred:
+            selected = model or self.cred["model"]
+            self.base_url = self.cred.get("base_url", "") if self.cred.get("mode") == "key" else ""
+            self.api_key = self.cred.get("api_key", "") if self.cred.get("mode") == "key" else ""
+            for v in (self.api_key, *((self.oauth or {}).get("auth") or {}).values()):
+                if isinstance(v, str):
+                    add_secret(v)
+        else:
+            selected = model or os.environ.get("BOOKSMITH_MODEL", "").strip()
+            self.base_url = os.environ.get("BOOKSMITH_MODEL_BASE_URL", "").strip()
+            # 旧部署只配了 DEEPSEEK_API_KEY：默认 DeepSeek 时沿用它
+            self.api_key = (os.environ.get("BOOKSMITH_MODEL_API_KEY", "").strip()
+                            or (os.environ.get("DEEPSEEK_API_KEY", "").strip() if not selected or selected.startswith("deepseek/") else ""))
         if self.base_url and not selected:
             raise ValueError("设置模型服务地址时，请同时填写 BOOKSMITH_MODEL=服务商/模型ID")
         self.model = selected or "deepseek/deepseek-flash"
@@ -93,10 +105,11 @@ class OpenCodeRunner:
             url = urlsplit(self.base_url)
             if url.scheme not in ("http", "https") or not url.hostname:
                 raise ValueError("BOOKSMITH_MODEL_BASE_URL 应为完整的 HTTP(S) API 地址")
-        elif self.provider == "custom" and self.config == bundled_config.resolve():
+        elif self.provider in ("custom", "byok") and self.config == bundled_config.resolve():
             raise ValueError("custom 模型需要填写 BOOKSMITH_MODEL_BASE_URL")
         self.use_deepseek_balance = (
-            self.provider == "deepseek" and not self.base_url and self.config == bundled_config.resolve()
+            self.provider == "deepseek" and self.config == bundled_config.resolve()
+            and self.base_url in ("", "https://api.deepseek.com")
         )
         self.bin = os.environ.get("BOOKSMITH_OPENCODE_BIN") or "opencode"
         self.home = env_path("BOOKSMITH_OPENCODE_HOME", data_dir() / "opencode").resolve()
@@ -154,7 +167,6 @@ class OpenCodeRunner:
             "OPENCODE_DISABLE_AUTOUPDATE": "1",
             "OPENCODE_DISABLE_LSP_DOWNLOAD": "1",
             "OPENCODE_DISABLE_CLAUDE_CODE": "1",
-            "OPENCODE_DISABLE_DEFAULT_PLUGINS": "1",
             # 模型在 bash 里 git commit 需要身份（隔离的 HOME 里没有 ~/.gitconfig）
             "GIT_AUTHOR_NAME": "BookSmith", "GIT_AUTHOR_EMAIL": "booksmith@localhost",
             "GIT_COMMITTER_NAME": "BookSmith", "GIT_COMMITTER_EMAIL": "booksmith@localhost",
@@ -164,6 +176,9 @@ class OpenCodeRunner:
             # OpenCode 使用的 Bun 在 Windows 上需要 SystemRoot 才能发起 HTTP 请求。
             env.update(SystemRoot=os.environ["SYSTEMROOT"], USERPROFILE=str(h),
                        TEMP=tempfile.gettempdir(), TMP=tempfile.gettempdir())
+        if not self.oauth:
+            # 内置插件里有 Copilot / ChatGPT 的登录插件：账号登录的运行必须加载它们，其余一律关掉
+            env["OPENCODE_DISABLE_DEFAULT_PLUGINS"] = "1"
         if self.permission:
             env["OPENCODE_PERMISSION"] = json.dumps(self.permission)
         env["OPENCODE_CONFIG_CONTENT"] = json.dumps(self._model_config(key_dir))
@@ -171,12 +186,17 @@ class OpenCodeRunner:
         return env
 
     def _model_config(self, key_dir: Path) -> dict:
+        if self.oauth:
+            # 账号登录：凭据在 auth.json（见 _auth_file），由内置登录插件接管请求
+            return {"model": self.model, "small_model": self.model}
         options = {}
         provider = {"options": options}
         if self.base_url:
             options["baseURL"] = self.base_url
-        if self.provider == "custom" and self.base_url:
+        if self.provider in ("custom", "byok") and self.base_url:
             provider["npm"] = "@ai-sdk/openai-compatible"
+            provider["models"] = {self.model_id: {"name": self.model_id, "tool_call": True}}
+        elif self.provider == "deepseek" and self.cred and self.model_id != "deepseek-flash":
             provider["models"] = {self.model_id: {"name": self.model_id, "tool_call": True}}
 
         if self.api_key:
@@ -207,6 +227,42 @@ class OpenCodeRunner:
             os.chmod(f, 0o600)
         except OSError:
             pass
+
+    # ------------------------------------------------------------ 账号登录的 auth.json
+    def _auth_file(self) -> Path:
+        return self.home / ".local" / "share" / "opencode" / "auth.json"
+
+    def _write_auth(self) -> None:
+        """账号登录：只写这一个人的这一条；其他运行确保没有残留。"""
+        f = self._auth_file()
+        if f.exists() or f.is_symlink():
+            f.unlink()
+        if self.oauth:
+            f.parent.mkdir(parents=True, exist_ok=True)
+            self._write_secret(f, json.dumps({self.provider: self.oauth["auth"]}))
+
+    def _collect_auth(self) -> None:
+        """运行后：OpenCode 可能刷新了令牌（ChatGPT 的 refresh token 会轮换），存回提交人的凭据，然后删掉文件。"""
+        f = self._auth_file()
+        try:
+            if self.oauth:
+                try:
+                    entry = json.loads(f.read_text(encoding="utf-8")).get(self.provider)
+                except (OSError, ValueError, AttributeError):
+                    entry = None
+                if isinstance(entry, dict) and entry.get("refresh") and entry != self.oauth["auth"]:
+                    self.oauth["auth"] = entry
+                    for v in entry.values():
+                        if isinstance(v, str):
+                            add_secret(v)
+                    if self.save_cred:
+                        try:
+                            self.save_cred(self.oauth)
+                        except Exception as e:  # 存不回去：下次可能要重新登录
+                            self.ctx.log("准备", f"保存刷新后的登录信息失败：{e}")
+        finally:
+            if f.exists() or f.is_symlink():
+                f.unlink()
 
     def _write_search_key(self, home: Path) -> None:
         d = self._secret_dir(home)
@@ -434,7 +490,11 @@ class OpenCodeRunner:
                          else f"启动 OpenCode 会话（{self.model}）")
             with tempfile.TemporaryDirectory(prefix="booksmith-model-") as key_dir:
                 env = self._env(Path(key_dir))
-                r = self._run_once(p, title if attempt == 1 else f"{title}（重试{attempt - 1}）", files, step, env)
+                self._write_auth()
+                try:
+                    r = self._run_once(p, title if attempt == 1 else f"{title}（重试{attempt - 1}）", files, step, env)
+                finally:
+                    self._collect_auth()
             r.attempts = attempt
             self.usage.add(r)
             tk = r.tokens

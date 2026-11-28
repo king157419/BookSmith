@@ -1,0 +1,324 @@
+"""每人自己的模型：自带 API Key，或用自己的 GitHub Copilot / ChatGPT 会员账号登录。
+
+存储：DATA_DIR/credentials/<用户id>.json（0600），不进数据库、不进日志、页面只显示末四位。
+服务器管理员技术上能读到这些文件——这一点在「我的模型」页面上明说。
+
+三种方式（cred["mode"]）：
+- "key"：服务商预设 + 模型 ID + API Key。除 DeepSeek 外都按「兼容 OpenAI 的接口」接入 OpenCode。
+- "copilot"：GitHub 设备码登录（OpenCode v1.19.3 plugin/github-copilot/copilot.ts 同款参数），
+  得到的 GitHub token 直接用，不过期、不刷新。auth.json 条目：{"type":"oauth","refresh":t,"access":t,"expires":0}
+- "chatgpt"：ChatGPT Plus/Pro 设备码登录（plugin/openai/codex.ts 的 headless 方式）。
+  refresh token 会轮换：每次运行后要把 OpenCode 写回的 auth.json 存回来（见 OpenCodeRunner）。
+
+设备码流程不开后台线程：网页每隔几秒调一次 poll，服务器只向对方发一次请求。
+"""
+from __future__ import annotations
+
+import base64
+import json
+import os
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+# ---------------------------------------------------------------- 服务商预设（自带 Key）
+# (id, 显示名, 接口地址, 默认模型, 获取 Key 的地方)
+KEY_PRESETS = [
+    ("deepseek", "DeepSeek", "https://api.deepseek.com", "deepseek-flash", "platform.deepseek.com"),
+    ("kimi", "Kimi（月之暗面）", "https://api.moonshot.cn/v1", "kimi-k2-turbo-preview", "platform.moonshot.cn"),
+    ("qwen", "通义千问（阿里云百炼）", "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus", "bailian.console.aliyun.com"),
+    ("zhipu", "智谱 GLM", "https://open.bigmodel.cn/api/paas/v4", "glm-4.6", "open.bigmodel.cn"),
+    ("siliconflow", "硅基流动", "https://api.siliconflow.cn/v1", "deepseek-ai/DeepSeek-V3", "cloud.siliconflow.cn"),
+    ("openrouter", "OpenRouter", "https://openrouter.ai/api/v1", "openai/gpt-4.1-mini", "openrouter.ai"),
+    ("custom", "其他（兼容 OpenAI 接口）", "", "", ""),
+]
+PRESET_BY_ID = {p[0]: p for p in KEY_PRESETS}
+
+COPILOT_CLIENT_ID = "Ov23li8tweQw6odWQebz"
+COPILOT_MODELS = ["gpt-4.1", "gpt-5.4-mini", "gpt-5.4", "claude-sonnet-5.5"]
+CHATGPT_CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
+CHATGPT_ISSUER = "https://auth.openai.com"
+CHATGPT_MODELS = ["gpt-5.4-mini", "gpt-5.4", "gpt-5.5"]
+
+MODE_LABELS = {"key": "自带 API Key", "copilot": "GitHub Copilot 账号", "chatgpt": "ChatGPT 会员账号"}
+UA = "booksmith/1.0"
+
+
+class CredError(Exception):
+    pass
+
+
+# ---------------------------------------------------------------- 存储
+class CredStore:
+    def __init__(self, root: Path):
+        self.root = Path(root)
+        self._lock = threading.Lock()
+
+    def _path(self, user_id: int) -> Path:
+        return self.root / f"{int(user_id)}.json"
+
+    def get(self, user_id: int) -> dict | None:
+        try:
+            d = json.loads(self._path(user_id).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        return d if isinstance(d, dict) and d.get("mode") in MODE_LABELS else None
+
+    def save(self, user_id: int, cred: dict) -> None:
+        with self._lock:
+            self.root.mkdir(parents=True, exist_ok=True)
+            try:
+                os.chmod(self.root, 0o700)
+            except OSError:
+                pass
+            p = self._path(user_id)
+            tmp = p.with_suffix(".tmp")
+            fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump({**cred, "updated_at": int(time.time())}, fh, ensure_ascii=False)
+            os.replace(tmp, p)
+            try:
+                os.chmod(p, 0o600)
+            except OSError:
+                pass
+
+    def delete(self, user_id: int) -> None:
+        with self._lock:
+            try:
+                self._path(user_id).unlink()
+            except FileNotFoundError:
+                pass
+
+
+def describe(cred: dict | None) -> str:
+    """给页面看的一行说明，不含任何密钥内容（Key 只露末四位）。"""
+    if not cred:
+        return ""
+    mode = cred.get("mode")
+    model = cred.get("model", "").partition("/")[2] or cred.get("model", "")
+    if mode == "key":
+        name = PRESET_BY_ID.get(cred.get("preset", ""), (None, cred.get("preset", "")))[1]
+        key = cred.get("api_key", "")
+        return f"{name} · {model} · Key 末四位 {key[-4:] if len(key) >= 8 else '****'}"
+    if mode == "copilot":
+        return f"GitHub Copilot（{cred.get('account') or '已登录'}）· {model}"
+    if mode == "chatgpt":
+        return f"ChatGPT 会员（{cred.get('account') or '已登录'}）· {model}"
+    return ""
+
+
+def secrets_of(cred: dict | None) -> list[str]:
+    """日志打码用：这份凭据里所有不能出现在页面上的值。"""
+    if not cred:
+        return []
+    vals = [cred.get("api_key", "")]
+    auth = cred.get("auth") or {}
+    vals += [auth.get("refresh", ""), auth.get("access", "")]
+    return [v for v in vals if isinstance(v, str) and len(v) >= 8]
+
+
+# ---------------------------------------------------------------- HTTP 小工具
+def _http(method: str, url: str, *, json_body: dict | None = None, form: dict | None = None,
+          headers: dict | None = None, timeout: int = 20) -> tuple[int, dict | str]:
+    h = {"User-Agent": UA, "Accept": "application/json", **(headers or {})}
+    data = None
+    if json_body is not None:
+        data = json.dumps(json_body).encode()
+        h["Content-Type"] = "application/json"
+    elif form is not None:
+        data = urllib.parse.urlencode(form).encode()
+        h["Content-Type"] = "application/x-www-form-urlencoded"
+    req = urllib.request.Request(url, data=data, headers=h, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            status, raw = r.status, r.read()
+    except urllib.error.HTTPError as e:
+        status, raw = e.code, e.read()
+    except (urllib.error.URLError, TimeoutError, OSError) as e:
+        raise CredError(f"连不上 {urllib.parse.urlsplit(url).hostname}：{getattr(e, 'reason', e)}") from e
+    text = raw.decode("utf-8", errors="replace")
+    try:
+        return status, json.loads(text)
+    except ValueError:
+        return status, text
+
+
+def _err_text(body) -> str:
+    if isinstance(body, dict):
+        e = body.get("error")
+        if isinstance(e, dict):
+            return str(e.get("message") or e.get("code") or e)[:200]
+        return str(e or body.get("message") or body.get("error_description") or body)[:200]
+    return str(body)[:200]
+
+
+# ---------------------------------------------------------------- 自带 Key
+def build_key_cred(preset: str, model_id: str, api_key: str, base_url: str = "") -> dict:
+    p = PRESET_BY_ID.get(preset)
+    if p is None:
+        raise CredError("请选择服务商。")
+    model_id = model_id.strip() or p[3]
+    base = (base_url.strip() if preset == "custom" else p[2]).rstrip("/")
+    api_key = api_key.strip()
+    if not model_id:
+        raise CredError("请填写模型 ID。")
+    if len(model_id) > 120 or any(c.isspace() for c in model_id):
+        raise CredError("模型 ID 格式不对（不能有空格）。")
+    if not base.startswith(("https://", "http://")):
+        raise CredError("请填写完整的接口地址（以 https:// 开头）。")
+    if not (8 <= len(api_key) <= 400) or any(c.isspace() for c in api_key):
+        raise CredError("API Key 格式不对。")
+    provider = "deepseek" if preset == "deepseek" else "byok"
+    return {"mode": "key", "preset": preset, "provider": provider, "base_url": base,
+            "model": f"{provider}/{model_id}", "api_key": api_key}
+
+
+def test_key(cred: dict) -> str:
+    """发一个极小的请求，确认 Key 和模型 ID 能用。成功返回说明，失败抛 CredError。"""
+    model_id = cred["model"].partition("/")[2]
+    status, body = _http("POST", cred["base_url"] + "/chat/completions", timeout=30,
+                         headers={"Authorization": "Bearer " + cred["api_key"]},
+                         json_body={"model": model_id, "max_tokens": 8,
+                                    "messages": [{"role": "user", "content": "回复 ok"}]})
+    if status == 200:
+        return "测试通过"
+    if status in (401, 403):
+        raise CredError(f"Key 无效或没有权限（{status}）：{_err_text(body)}")
+    if status == 402:
+        raise CredError("账户余额不足，请先充值。")
+    if status in (400, 404):
+        raise CredError(f"模型 ID 可能写错了（{status}）：{_err_text(body)}")
+    raise CredError(f"服务商返回 {status}：{_err_text(body)}")
+
+
+# ---------------------------------------------------------------- 设备码登录
+def _jwt_claims(token: str) -> dict:
+    try:
+        part = token.split(".")[1]
+        return json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
+    except (IndexError, ValueError):
+        return {}
+
+
+def device_start(kind: str) -> dict:
+    """返回 {"kind","user_code","verify_url","interval","expires_at", 以及内部字段}。"""
+    if kind == "copilot":
+        status, body = _http("POST", "https://github.com/login/device/code",
+                             json_body={"client_id": COPILOT_CLIENT_ID, "scope": "read:user"})
+        if status != 200 or not isinstance(body, dict) or "device_code" not in body:
+            raise CredError(f"GitHub 没有返回登录码：{_err_text(body)}")
+        return {"kind": kind, "user_code": body["user_code"],
+                "verify_url": body.get("verification_uri") or "https://github.com/login/device",
+                "device_code": body["device_code"], "interval": int(body.get("interval") or 5) + 3,
+                "expires_at": time.time() + int(body.get("expires_in") or 900)}
+    if kind == "chatgpt":
+        status, body = _http("POST", f"{CHATGPT_ISSUER}/api/accounts/deviceauth/usercode",
+                             json_body={"client_id": CHATGPT_CLIENT_ID})
+        if status != 200 or not isinstance(body, dict) or "device_auth_id" not in body:
+            raise CredError(f"OpenAI 没有返回登录码（{status}）：{_err_text(body)}")
+        return {"kind": kind, "user_code": body.get("user_code") or body.get("usercode"),
+                "verify_url": f"{CHATGPT_ISSUER}/codex/device", "device_auth_id": body["device_auth_id"],
+                "interval": int(body.get("interval") or 5) + 3, "expires_at": time.time() + 900}
+    raise CredError("不支持的登录方式。")
+
+
+def device_poll(flow: dict) -> dict | None:
+    """查一次。还在等用户输入码 → None；成功 → 凭据 dict（不含 model）；失败 → 抛 CredError。"""
+    if time.time() > flow["expires_at"]:
+        raise CredError("登录码已过期，请重新开始。")
+    if flow["kind"] == "copilot":
+        status, body = _http("POST", "https://github.com/login/oauth/access_token",
+                             json_body={"client_id": COPILOT_CLIENT_ID, "device_code": flow["device_code"],
+                                        "grant_type": "urn:ietf:params:oauth:grant-type:device_code"})
+        if isinstance(body, dict) and body.get("access_token"):
+            tok = body["access_token"]
+            account = ""
+            st, me = _http("GET", "https://api.github.com/user", headers={"Authorization": "Bearer " + tok})
+            if st == 200 and isinstance(me, dict):
+                account = str(me.get("login") or "")
+            return {"mode": "copilot", "provider": "github-copilot", "account": account,
+                    "auth": {"type": "oauth", "refresh": tok, "access": tok, "expires": 0}}
+        err = body.get("error") if isinstance(body, dict) else None
+        if err == "authorization_pending":
+            return None
+        if err == "slow_down":
+            flow["interval"] = int(body.get("interval") or flow["interval"] + 5) + 3
+            return None
+        if err == "access_denied":
+            raise CredError("你在 GitHub 上拒绝了授权。")
+        raise CredError(f"GitHub 登录失败：{_err_text(body)}")
+
+    if flow["kind"] == "chatgpt":
+        status, body = _http("POST", f"{CHATGPT_ISSUER}/api/accounts/deviceauth/token",
+                             json_body={"device_auth_id": flow["device_auth_id"], "user_code": flow["user_code"]})
+        if status in (403, 404):
+            return None
+        if status != 200 or not isinstance(body, dict) or "authorization_code" not in body:
+            raise CredError(f"OpenAI 登录失败（{status}）：{_err_text(body)}")
+        st, tok = _http("POST", f"{CHATGPT_ISSUER}/oauth/token", form={
+            "grant_type": "authorization_code", "code": body["authorization_code"],
+            "redirect_uri": f"{CHATGPT_ISSUER}/deviceauth/callback", "client_id": CHATGPT_CLIENT_ID,
+            "code_verifier": body.get("code_verifier", "")})
+        if st != 200 or not isinstance(tok, dict) or not tok.get("refresh_token"):
+            raise CredError(f"OpenAI 换取令牌失败（{st}）：{_err_text(tok)}")
+        claims = {}
+        for t in (tok.get("id_token"), tok.get("access_token")):
+            claims = _jwt_claims(t or "")
+            if claims:
+                break
+        auth_claims = claims.get("https://api.openai.com/auth") or {}
+        account_id = claims.get("chatgpt_account_id") or auth_claims.get("chatgpt_account_id")
+        if not account_id:
+            orgs = claims.get("organizations") or []
+            account_id = orgs[0].get("id") if orgs and isinstance(orgs[0], dict) else None
+        auth = {"type": "oauth", "refresh": tok["refresh_token"], "access": tok.get("access_token", ""),
+                "expires": int(time.time() * 1000) + int(tok.get("expires_in") or 3600) * 1000}
+        if account_id:
+            auth["accountId"] = account_id
+        return {"mode": "chatgpt", "provider": "openai", "account": str(claims.get("email") or ""), "auth": auth}
+    raise CredError("不支持的登录方式。")
+
+
+class DeviceFlows:
+    """进行中的设备码登录，按用户 id 存在内存里（uvicorn 只有 1 个进程）。"""
+
+    def __init__(self):
+        self._flows: dict[int, dict] = {}
+        self._lock = threading.Lock()
+
+    def start(self, user_id: int, kind: str) -> dict:
+        flow = device_start(kind)
+        flow["next_poll"] = time.time() + flow["interval"]
+        with self._lock:
+            self._flows[user_id] = flow
+        return flow
+
+    def get(self, user_id: int) -> dict | None:
+        with self._lock:
+            return self._flows.get(user_id)
+
+    def poll(self, user_id: int) -> tuple[str, dict | None, str]:
+        """返回 (状态, 凭据, 说明)。状态：none / pending / done / error。"""
+        with self._lock:
+            flow = self._flows.get(user_id)
+        if flow is None:
+            return "none", None, "没有进行中的登录。"
+        if time.time() < flow["next_poll"]:
+            return "pending", None, "等你在对方网站输入登录码……"
+        try:
+            cred = device_poll(flow)
+        except CredError as e:
+            self.cancel(user_id)
+            return "error", None, str(e)
+        flow["next_poll"] = time.time() + flow["interval"]
+        if cred is None:
+            return "pending", None, "等你在对方网站输入登录码……"
+        self.cancel(user_id)
+        return "done", cred, "登录成功"
+
+    def cancel(self, user_id: int) -> None:
+        with self._lock:
+            self._flows.pop(user_id, None)

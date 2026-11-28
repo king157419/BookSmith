@@ -189,10 +189,10 @@ def test_task_to_merge(admin_client: Client, book_repo: Path):
     assert {"pdf", "diff"} <= kinds
     assert "booksmith-fake" not in git(book_repo, "ls-tree", "-r", "--name-only", "master")
 
-    # 审核页：说明、diff、PDF iframe
+    # 审核页：说明、diff、PDF 批注查看器
     page = m.get(f"/tasks/{tid}").text
     assert "智能体说明" in page and "改动对比" in page and f"booksmith-fake/task-{tid}.md" in page
-    assert "<iframe" in page and "dl-add" in page
+    assert "data-pdfv" in page and "dl-add" in page
     # 附件可下载
     assert m.get(f"/tasks/{tid}/inputs/0").content == b"%PDF-1.4 fake"
     # PDF 产物带鉴权可访问
@@ -412,7 +412,7 @@ def test_base_path_both_forms(admin_client: Client):
     for p in ("/login", BASE + "/login"):
         r = anon.get(p)
         assert r.status_code == 200
-        assert f'href="{BASE}/static/style.css"' in r.text
+        assert f'href="{BASE}/static/style.css?v=' in r.text
         assert f'action="{BASE}/login"' in r.text
     for p in ("/static/style.css", BASE + "/static/style.css"):
         assert anon.get(p).status_code == 200
@@ -438,7 +438,7 @@ def test_root_base_path(tmp_path, book_repo, monkeypatch):
     with TestClient(create_app(s)) as tc:
         r = tc.get("/login", follow_redirects=False)
         assert r.status_code == 303 and r.headers["location"] == "/setup"
-        assert 'href="/static/style.css"' in tc.get("/setup").text
+        assert 'href="/static/style.css?v=' in tc.get("/setup").text
 
 
 # --------------------------------------------------------------- SSE

@@ -69,7 +69,13 @@ def int_env(name: str, default: int) -> int:
 
 
 # ---------------------------------------------------------------- 秘密打码
-_SECRET_RE = re.compile(r"(sk-|tvly-|ghp_|github_pat_)[A-Za-z0-9_\-]{6,}")
+_SECRET_RE = re.compile(r"(sk-|tvly-|ghp_|gho_|ghu_|github_pat_)[A-Za-z0-9_\-]{6,}")
+_EXTRA_SECRETS: set[str] = set()     # 当前任务提交人自己的 Key / 令牌（OpenCodeRunner 登记）
+
+
+def add_secret(value: str) -> None:
+    if value and len(value) >= 8:
+        _EXTRA_SECRETS.add(value)
 
 
 def mask(text: str) -> str:
@@ -80,6 +86,8 @@ def mask(text: str) -> str:
         key = os.environ.get(name, "").strip()
         if len(key) >= 8:
             text = text.replace(key, "***")
+    for key in list(_EXTRA_SECRETS):
+        text = text.replace(key, "***")
     return _SECRET_RE.sub(lambda m: m.group(1) + "***", text)
 
 

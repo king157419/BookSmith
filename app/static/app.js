@@ -169,3 +169,43 @@
     });
   }
 })();
+
+/* 我的模型：服务商预设、设备码登录轮询 */
+(function () {
+  "use strict";
+  var form = document.querySelector("[data-key-form]");
+  if (form) {
+    var sel = form.querySelector("[data-preset]"), site = form.querySelector("[data-preset-site]");
+    var model = form.querySelector("[data-model-input]"), custom = form.querySelector("[data-custom-only]");
+    var sync = function () {
+      var opt = sel.options[sel.selectedIndex];
+      var isCustom = sel.value === "custom";
+      custom.style.display = isCustom ? "" : "none";
+      custom.querySelector("input").required = isCustom;
+      model.placeholder = opt.getAttribute("data-model") ? "留空用默认：" + opt.getAttribute("data-model") : "必填，例如 gpt-4o-mini";
+      model.required = isCustom;
+      site.textContent = opt.getAttribute("data-site") ? "Key 在 " + opt.getAttribute("data-site") + " 申请。" : "填服务商给的接口地址（一般以 /v1 结尾）和模型 ID。";
+    };
+    sel.addEventListener("change", sync);
+    sync();
+  }
+
+  var box = document.querySelector("[data-device-poll]");
+  if (box) {
+    var status = box.querySelector("[data-device-status]");
+    var url = box.getAttribute("data-device-poll");
+    var tick = function () {
+      fetch(url, { credentials: "same-origin", headers: { Accept: "application/json" } })
+        .then(function (r) { return r.json(); })
+        .then(function (d) {
+          status.textContent = d.message || "";
+          if (d.state === "pending") { setTimeout(tick, 3000); return; }
+          if (d.state === "done") status.classList.add("ok-text");
+          else status.classList.add("err-text");
+          setTimeout(function () { location.reload(); }, d.state === "done" ? 1200 : 3000);
+        })
+        .catch(function () { setTimeout(tick, 5000); });
+    };
+    setTimeout(tick, 3000);
+  }
+})();

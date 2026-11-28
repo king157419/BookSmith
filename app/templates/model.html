@@ -1,0 +1,111 @@
+{% extends "base.html" %}
+{% from "_macros.html" import csrf_field, form_error with context %}
+{% block title %}我的模型{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>我的模型</h1>
+    <p class="muted">你提交的任务（包括打回重做）都用这里配的模型，费用记在你自己的账上。三种方式选一种就行。</p>
+  </div>
+</div>
+{{ form_error(error) }}
+
+<section class="card model-now">
+  <h2>现在用的</h2>
+  {% if cred %}
+    <p><b>{{ cred_text }}</b></p>
+    {% if cred.mode in ('copilot', 'chatgpt') %}
+    <form method="post" action="{{ base }}/me/model/choose" class="form inline-form">
+      {{ csrf_field() }}
+      <label>换个模型
+        <select name="model_id">
+          {% set cur = cred.model.split('/', 1)[1] %}
+          {% for m in (COPILOT_MODELS if cred.mode == 'copilot' else CHATGPT_MODELS) %}
+          <option value="{{ m }}" {{ 'selected' if m == cur }}>{{ m }}</option>
+          {% endfor %}
+          {% if cur not in (COPILOT_MODELS if cred.mode == 'copilot' else CHATGPT_MODELS) %}<option value="{{ cur }}" selected>{{ cur }}</option>{% endif %}
+        </select>
+      </label>
+      <button class="btn" type="submit">保存</button>
+    </form>
+    {% endif %}
+    <form method="post" action="{{ base }}/me/model/delete" class="inline" data-confirm="删除后要重新填写或登录才能提交任务，确定吗？">
+      {{ csrf_field() }}<button class="btn btn-danger-ghost" type="submit">删除这份配置</button>
+    </form>
+  {% elif is_admin %}
+    <p class="muted">还没配。你是管理员，没配时用服务器上的默认模型。</p>
+  {% elif not must_configure %}
+    <p class="muted">还没配。现在可以先用服务器上的默认模型。</p>
+  {% else %}
+    <p class="warn-text">还没配：配好之前不能提交任务。</p>
+  {% endif %}
+</section>
+
+{% if flow %}
+<section class="card device-flow" id="login" data-device-poll="{{ base }}/api/me/model/poll">
+  <h2>{{ '登录 GitHub Copilot' if flow.kind == 'copilot' else '登录 ChatGPT 会员' }}</h2>
+  <ol>
+    <li>打开 <a href="{{ flow.verify_url }}" target="_blank" rel="noopener">{{ flow.verify_url }}</a>（手机、电脑都行）。</li>
+    <li>输入这串登录码：<code class="user-code">{{ flow.user_code }}</code> <button type="button" class="btn-link" data-copy="{{ flow.user_code }}">复制</button></li>
+    <li>按页面提示同意授权。回到这里，页面会自动变成「登录成功」。</li>
+  </ol>
+  <p class="small muted" data-device-status role="status">等你在对方网站输入登录码……</p>
+  <form method="post" action="{{ base }}/me/model/login-cancel" class="inline">
+    {{ csrf_field() }}<button class="btn-link" type="submit">取消登录</button>
+  </form>
+</section>
+{% endif %}
+
+<div class="model-ways">
+  <section class="card">
+    <h2>方式一：填自己的 API Key</h2>
+    <p class="small muted">在服务商官网注册、充值几块钱、新建一个 Key。建议单开一个只给这里用的 Key。保存时会发一个很小的请求测试能不能用。</p>
+    <form method="post" action="{{ base }}/me/model/key" class="form" data-key-form>
+      {{ csrf_field() }}
+      <label>服务商
+        <select name="preset" data-preset>
+          {% for pid, name, url, model, site in KEY_PRESETS %}
+          <option value="{{ pid }}" data-model="{{ model }}" data-site="{{ site }}" {{ 'selected' if (form.preset or 'deepseek') == pid }}>{{ name }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <p class="small muted" data-preset-site></p>
+      <label data-custom-only>接口地址
+        <input name="base_url" type="url" maxlength="300" value="{{ form.base_url or '' }}" placeholder="https://…/v1">
+      </label>
+      <label>模型 ID
+        <input name="model_id" maxlength="120" value="{{ form.model_id or '' }}" placeholder="留空用默认" data-model-input autocomplete="off">
+      </label>
+      <label>API Key
+        <input name="api_key" type="password" required maxlength="400" autocomplete="off" placeholder="sk-…">
+      </label>
+      <button class="btn btn-primary" type="submit">测试并保存</button>
+    </form>
+  </section>
+
+  <section class="card">
+    <h2>方式二：GitHub Copilot 账号</h2>
+    <p class="small muted">有 Copilot 的同学用这个最省钱：通过 GitHub 学生认证（GitHub Education）一般可以免费用 Copilot。点下面的按钮会给你一串登录码，到 GitHub 网页上输入就行，不用把密码给这里。</p>
+    <form method="post" action="{{ base }}/me/model/login/copilot">
+      {{ csrf_field() }}<button class="btn" type="submit">用 GitHub 登录</button>
+    </form>
+  </section>
+
+  <section class="card">
+    <h2>方式三：ChatGPT 会员账号</h2>
+    <p class="small muted">有 ChatGPT Plus / Pro 的同学可以用会员额度。流程和 GitHub 一样：拿登录码，到 OpenAI 网页上输入。注意要能打开 OpenAI 的网站。</p>
+    <form method="post" action="{{ base }}/me/model/login/chatgpt">
+      {{ csrf_field() }}<button class="btn" type="submit">用 ChatGPT 登录</button>
+    </form>
+  </section>
+</div>
+
+<section class="card">
+  <h2>安全说明</h2>
+  <ul class="small">
+    <li>Key 和登录信息只存在服务器上你自己的文件里，页面上只显示末四位，别的同学看不到；任务日志里也会自动遮掉。</li>
+    <li>服务器管理员技术上能读到这些文件。所以请单开一个余额不多的 Key；不用了就点「删除这份配置」，再去服务商那里把 Key 作废。</li>
+    <li>Claude 会员账号不能这样用（Anthropic 不允许第三方工具使用会员额度）。</li>
+  </ul>
+</section>
+{% endblock %}

@@ -77,6 +77,19 @@ CREATE TABLE IF NOT EXISTS artifacts(
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_artifacts_task ON artifacts(task_id);
+CREATE TABLE IF NOT EXISTS annotations(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    artifact_id INTEGER NOT NULL REFERENCES artifacts(id),
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    page INTEGER NOT NULL,
+    quote TEXT NOT NULL DEFAULT '',
+    comment TEXT NOT NULL DEFAULT '',
+    rects_json TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','used','resolved')),
+    used_in_task INTEGER REFERENCES tasks(id),
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_annotations_artifact ON annotations(artifact_id, page);
 """
 
 
@@ -365,3 +378,66 @@ class DB:
         with self.conn() as c:
             r = c.execute("SELECT * FROM artifacts WHERE id=?", (artifact_id,)).fetchone()
             return dict(r) if r else None
+
+    def latest_book_pdf(self) -> dict | None:
+        """最近一次已合并任务产出的「全书.pdf」，当作当前正式书稿的样子。"""
+        with self.conn() as c:
+            r = c.execute(
+                """SELECT a.* FROM artifacts a JOIN tasks t ON t.id=a.task_id
+                   WHERE a.name='全书.pdf' AND t.status='merged' ORDER BY t.updated_at DESC, a.id DESC LIMIT 1"""
+            ).fetchone()
+            return dict(r) if r else None
+
+    # ---------------- annotations（PDF 选中批注） ----------------
+    def add_annotation(self, *, artifact_id: int, user_id: int, page: int, quote: str,
+                       comment: str, rects: list) -> int:
+        with self.conn() as c:
+            cur = c.execute(
+                "INSERT INTO annotations(artifact_id,user_id,page,quote,comment,rects_json,status,created_at)"
+                " VALUES(?,?,?,?,?,?,'open',?)",
+                (artifact_id, user_id, page, quote, comment, json.dumps(rects), now()),
+            )
+            return int(cur.lastrowid)
+
+    def _annotation_rows(self, where: str, args: tuple) -> list[dict]:
+        with self.conn() as c:
+            rows = c.execute(
+                f"""SELECT n.*, u.username, a.task_id, a.name AS artifact_name FROM annotations n
+                    JOIN users u ON u.id=n.user_id JOIN artifacts a ON a.id=n.artifact_id
+                    WHERE {where} ORDER BY n.page, n.id""", args).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            try:
+                d["rects"] = json.loads(d.pop("rects_json") or "[]")
+            except ValueError:
+                d["rects"] = []
+            out.append(d)
+        return out
+
+    def list_annotations(self, artifact_id: int) -> list[dict]:
+        return self._annotation_rows("n.artifact_id=?", (artifact_id,))
+
+    def get_annotation(self, ann_id: int) -> dict | None:
+        rows = self._annotation_rows("n.id=?", (ann_id,))
+        return rows[0] if rows else None
+
+    def annotations_by_ids(self, ids: list[int]) -> list[dict]:
+        if not ids:
+            return []
+        return self._annotation_rows(f"n.id IN ({','.join('?' * len(ids))})", tuple(ids))
+
+    def open_book_annotations_elsewhere(self, artifact_id: int) -> list[dict]:
+        """旧版本全书 PDF 上还没处理的批注（页码可能已经变了）。"""
+        return self._annotation_rows("a.name='全书.pdf' AND n.artifact_id<>? AND n.status='open'", (artifact_id,))
+
+    def update_annotation(self, ann_id: int, *, status: str | None = None, used_in_task: int | None = None) -> None:
+        with self.conn() as c:
+            if status is not None:
+                c.execute("UPDATE annotations SET status=? WHERE id=?", (status, ann_id))
+            if used_in_task is not None:
+                c.execute("UPDATE annotations SET used_in_task=? WHERE id=?", (used_in_task, ann_id))
+
+    def delete_annotation(self, ann_id: int) -> None:
+        with self.conn() as c:
+            c.execute("DELETE FROM annotations WHERE id=?", (ann_id,))

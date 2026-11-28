@@ -1,0 +1,35 @@
+{# PDF 预览 + 选中批注。需要：pdfs（[{id,name,task_id}]），pdf_mode（'task' | 'book'），can_reject（task 模式） #}
+<div class="pdfv" data-pdfv data-base="{{ base }}" data-mode="{{ pdf_mode }}"
+     data-worker="{{ base }}/static/vendor/pdfjs/pdf.worker.min.mjs"
+     data-src="{{ base }}/tasks/{{ pdfs[0].task_id }}/artifacts/{{ pdfs[0].id }}" data-artifact="{{ pdfs[0].id }}">
+  {% if pdfs|length > 1 %}
+  <div class="seg pdf-tabs" role="tablist">
+    {% for p in pdfs %}
+    <button type="button" role="tab" data-pdfv-tab data-src="{{ base }}/tasks/{{ p.task_id }}/artifacts/{{ p.id }}"
+            data-artifact="{{ p.id }}" class="{{ 'on' if loop.first }}" aria-selected="{{ 'true' if loop.first else 'false' }}">{{ p.name }}</button>
+    {% endfor %}
+  </div>
+  {% endif %}
+  <div class="pdfv-bar">
+    <span class="small muted">选中一段文字，点「批注」写意见。</span>
+    <span class="pdfv-tools">
+      <button type="button" class="btn btn-small" data-pdfv-zoom="-1" aria-label="缩小">−</button>
+      <button type="button" class="btn btn-small" data-pdfv-zoom="1" aria-label="放大">+</button>
+      <a class="btn btn-small" data-pdfv-open href="{{ base }}/tasks/{{ pdfs[0].task_id }}/artifacts/{{ pdfs[0].id }}" target="_blank" rel="noopener">新窗口打开</a>
+    </span>
+  </div>
+  <div class="pdfv-pages" data-pdfv-pages><p class="muted small pdfv-loading">正在加载 PDF……</p></div>
+
+  <div class="pdfv-anns">
+    <div class="card-head">
+      <h3>批注 <span class="small muted" data-pdfv-count></span></h3>
+      {% if pdf_mode == 'task' and can_reject %}
+      <button type="button" class="btn btn-small" data-ann-to-feedback>把未处理的批注填进修改意见</button>
+      {% elif pdf_mode == 'book' %}
+      <button type="button" class="btn btn-small btn-primary" data-ann-to-task disabled>用勾选的批注新建维护任务</button>
+      {% endif %}
+    </div>
+    <ul class="ann-list" data-pdfv-list><li class="muted small">还没有批注。</li></ul>
+  </div>
+</div>
+<script type="module" src="{{ base }}/static/pdfview.js?v={{ asset_v }}"></script>

@@ -86,18 +86,9 @@
 
     {% if pdfs %}
     <section class="card">
-      <h2>PDF 预览</h2>
-      {% if pdfs|length > 1 %}
-      <div class="seg pdf-tabs" data-pdf-tabs>
-        {% for p in pdfs %}
-        <a href="{{ base }}/tasks/{{ task.id }}/artifacts/{{ p.id }}" data-pdf-src="{{ base }}/tasks/{{ task.id }}/artifacts/{{ p.id }}" class="{{ 'on' if loop.first }}">{{ p.name }}</a>
-        {% endfor %}
-      </div>
-      {% endif %}
-      <div class="pdf-frame">
-        <iframe src="{{ base }}/tasks/{{ task.id }}/artifacts/{{ pdfs[0].id }}" title="PDF 预览" data-pdf-frame loading="lazy"></iframe>
-      </div>
-      <p class="small muted">手机上预览不显示时，<a href="{{ base }}/tasks/{{ task.id }}/artifacts/{{ pdfs[0].id }}" target="_blank" rel="noopener" data-pdf-open>在新窗口打开</a>。</p>
+      <h2>PDF 预览与批注</h2>
+      {% set pdf_mode = 'task' %}
+      {% include "_pdfviewer.html" %}
     </section>
     {% endif %}
 

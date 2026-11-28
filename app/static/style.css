@@ -404,3 +404,12 @@ table.diff td { padding: 0 .8rem; white-space: pre; tab-size: 4; }
   .row-form { flex-wrap: wrap; }
   .form-actions .btn { flex: 1; }
 }
+
+/* 使用说明 */
+.help-page ol, .help-page ul { padding-left: 1.3em; margin: .2rem 0 0; }
+.help-page li { margin: .35rem 0; line-height: 1.7; }
+.table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.help-table { width: 100%; min-width: 640px; border-collapse: collapse; font-size: .92rem; line-height: 1.6; }
+.help-table th, .help-table td { text-align: left; vertical-align: top; padding: .55rem .6rem; border-bottom: 1px solid var(--line); }
+.help-table th { color: var(--muted); font-weight: 600; white-space: nowrap; }
+.help-table td:first-child, .help-table td:last-child { white-space: nowrap; }

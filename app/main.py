@@ -326,6 +326,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def healthz():
         return {"ok": True, "worker_task": worker.current_task_id}
 
+    @app.get("/help")
+    async def help_page(request: Request):
+        return render(request, "help.html", {})
+
     @app.get("/")
     async def index(request: Request):
         if db.count_users() == 0:

@@ -1,0 +1,82 @@
+{% extends "base.html" %}
+{% block title %}使用说明{% endblock %}
+{% block content %}
+<div class="help-page">
+<div class="page-head">
+  <div>
+    <h1>使用说明</h1>
+    <p class="muted">五分钟上手：提交任务 → 等它做完 → 看结果 → 不满意就写意见让它重做。</p>
+  </div>
+  {% if user %}<a class="btn btn-primary" href="{{ base }}/tasks/new">新建任务</a>
+  {% else %}<a class="btn btn-primary" href="{{ base }}/register">邀请码注册</a>{% endif %}
+</div>
+
+<section class="card help-steps">
+  <h2>一、怎么用</h2>
+  <ol>
+    <li><strong>注册账号。</strong>向负责人要一个邀请码，点右上角「邀请码注册」，自己设用户名和密码。</li>
+    <li><strong>选工具、写需求，点提交。</strong>四种工具见下表。需求写得越具体，结果越好。</li>
+    <li><strong>等它做完。</strong>任务页会实时显示进度。一次只跑一个任务，有人在前面就排队，页面会显示排第几。可以关掉网页，过一会儿再来看。</li>
+    <li><strong>看结果。</strong>PDF 直接在页面里看。「改动」里，红色是删掉的，绿色是新加的。</li>
+    <li><strong>不满意就打回。</strong>在任务页底部的「修改意见」里写清哪里不对、要怎么改（最好带页码），点「打回重做」。它会在原来的基础上接着改，不用重新提交。</li>
+    <li><strong>满意了就发群里互评。</strong>最后由负责人统一「通过并合并」，改动才会进入正式书稿。</li>
+  </ol>
+</section>
+
+<section class="card">
+  <h2>二、四种工具</h2>
+  <div class="table-wrap">
+  <table class="help-table">
+    <thead><tr><th>工具</th><th>什么时候用</th><th>需求怎么写（例子）</th><th>你会拿到</th><th>大约多久</th></tr></thead>
+    <tbody>
+      <tr><td><strong>书稿维护</strong></td><td>改错、更新数据、核实说法</td>
+        <td>核实第 1 章表 1-6 里 DeepSeek 那一行的参数，有错就改，写明出处。</td>
+        <td>改动对比、本章 PDF、全书 PDF</td><td>10–20 分钟</td></tr>
+      <tr><td><strong>章节习题</strong></td><td>给某一章或某几节出题</td>
+        <td>第 5 章 5.2 节出 6 道题：3 道选择、2 道简答、1 道计算，难度中等。</td>
+        <td>学生版 PDF（无答案）、教师版 PDF（有答案和解析）</td><td>5–10 分钟</td></tr>
+      <tr><td><strong>教学课件</strong></td><td>按章节做 PPT</td>
+        <td>第 5 章 5.3 节，8 页，面向本科生，多用图、少用字。风格选「上海大学模板」。</td>
+        <td>可编辑的 PPTX、预览 PDF</td><td>10–15 分钟</td></tr>
+      <tr><td><strong>新章撰写</strong></td><td>写新的一节或一整章</td>
+        <td>在第 5 章加一节「晚期交互检索」，约 2 页，讲清原理和优缺点，给一个例子。</td>
+        <td>先给大纲，你在网页里改好、点确认；之后才写正文，给出 PDF</td><td>大纲 5 分钟，正文 20–40 分钟</td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section class="card">
+  <h2>三、需求怎么写效果好</h2>
+  <ul>
+    <li><strong>范围写清楚：</strong>第几章、哪一节、哪张表、哪个图。</li>
+    <li><strong>要求写清楚：</strong>改成什么样、出几道题、做几页、面向什么学生。</li>
+    <li><strong>有依据就给：</strong>论文链接、官网地址、老师的批注 PDF（可以作为附件上传）。</li>
+    <li><strong>一次只做一件事：</strong>大的改动拆成几个任务，出了问题好定位。</li>
+  </ul>
+</section>
+
+<section class="card">
+  <h2>四、分工与互评</h2>
+  <ol>
+    <li><strong>认领：</strong>每人负责书里的一部分，只提交自己那部分的任务。</li>
+    <li><strong>自查：</strong>先自己看一遍 PDF，明显的问题直接打回重做，不要把半成品发出去。</li>
+    <li><strong>发群：</strong>在微信群里发任务链接（或 PDF），写一句「第几章、做了什么、请谁看」。</li>
+    <li><strong>互评：</strong>按群里排好的顺序看别人的稿子，用「页码 + 问题 + 建议」的格式回复，至少找出三处可以改进的地方。</li>
+    <li><strong>修改：</strong>作者把意见整理进「修改意见」，打回重做，再把新版发群里。</li>
+    <li><strong>合并：</strong>互评人回复「通过」后，负责人统一合并进正式书稿。</li>
+  </ol>
+</section>
+
+<section class="card">
+  <h2>五、注意</h2>
+  <ul>
+    <li>每人每天有任务额度（打回重做也算一次），用量显示在「我的任务」上方。</li>
+    <li>每个任务都会花一点模型费用，请只用来做这本书的事。</li>
+    <li>需求和附件里不要写密码、身份证号这类隐私信息。</li>
+    <li>所有人都能看到全部任务，方便互相参考；但只能操作自己的任务。</li>
+    <li>放心试：智能体只在单独的分支上改，没有通过审核之前，正式书稿不会变。</li>
+  </ul>
+</section>
+</div>
+{% endblock %}

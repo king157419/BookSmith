@@ -23,6 +23,7 @@
       <a href="{{ base }}/tasks" class="{{ 'active' if path.startswith('/tasks') and not path.startswith('/tasks/new') }}">任务</a>
       <a href="{{ base }}/tasks/new" class="{{ 'active' if path.startswith('/tasks/new') }}">新建</a>
       {% if user.role == 'admin' %}<a href="{{ base }}/admin" class="{{ 'active' if path.startswith('/admin') }}">管理</a>{% endif %}
+      <a href="{{ base }}/help" class="{{ 'active' if path == '/help' }}">使用说明</a>
     </nav>
     <div class="userbox">
       <span class="who" title="{{ ROLE_LABELS[user.role] }}">{{ user.username }}</span>
@@ -33,6 +34,7 @@
     </div>
     {% else %}
     <nav class="guest-nav" aria-label="账号导航">
+      <a href="{{ base }}/help" {{ 'aria-current=page' if path == '/help' }}>使用说明</a>
       <a href="{{ base }}/login" {{ 'aria-current=page' if path == '/login' }}>登录</a>
       <a href="{{ base }}/register" {{ 'aria-current=page' if path == '/register' }}>邀请码注册</a>
     </nav>

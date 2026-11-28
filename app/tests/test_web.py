@@ -386,10 +386,16 @@ def test_artifact_requires_login(admin_client: Client):
     assert anon.get(f"/tasks/{tid}/artifacts/{aid}").status_code == 401
     assert anon.get(f"/api/tasks/{tid}/events").status_code == 401
     assert anon.get(f"/api/tasks/{tid}").status_code == 401
-    # 别的成员看不到
+    # 别的成员可以查看（方便互评），但不能取消、打回、确认大纲
     m = member(c)
-    assert m.get(f"/tasks/{tid}/artifacts/{aid}").status_code == 404
-    assert m.get(f"/tasks/{tid}").status_code == 404
+    assert m.get(f"/tasks/{tid}/artifacts/{aid}").status_code == 200
+    assert m.get(f"/tasks/{tid}").status_code == 200
+    page = m.get(f"/tasks/{tid}").text
+    assert "/reject" not in page and "/cancel" not in page
+    assert m.post(f"/tasks/{tid}/reject", data={"feedback": "x"}).status_code == 403
+    assert m.post(f"/tasks/{tid}/cancel").status_code == 403
+    assert m.post(f"/tasks/{tid}/approve").status_code == 403
+    assert c.db.get_task(tid)["status"] == "awaiting_review"
     # 产物 id 和任务 id 不匹配
     tid2 = int(m.new_task().headers["location"].rsplit("/", 1)[1])
     assert m.get(f"/tasks/{tid2}/artifacts/{aid}").status_code == 404

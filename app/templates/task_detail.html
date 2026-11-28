@@ -23,7 +23,7 @@
   </div>
   {% endif %}
   <div class="actions">
-    {% if task.status == 'awaiting_outline' %}
+    {% if task.status == 'awaiting_outline' and can_edit %}
     <a class="btn btn-primary" href="{{ base }}/tasks/{{ task.id }}/outline">确认大纲</a>
     {% endif %}
     {% if can_cancel %}
@@ -68,7 +68,7 @@
     <section class="card highlight">
       <h2>大纲草稿</h2>
       <div class="md">{{ (task.outline or task.summary)|markdown }}</div>
-      <p><a class="btn btn-primary" href="{{ base }}/tasks/{{ task.id }}/outline">查看并确认大纲</a></p>
+      {% if can_edit %}<p><a class="btn btn-primary" href="{{ base }}/tasks/{{ task.id }}/outline">查看并确认大纲</a></p>{% endif %}
     </section>
     {% elif task.outline and task.kind == 'newchapter' %}
     <details class="card">
@@ -145,7 +145,7 @@
     </section>
     {% endif %}
 
-    {% if task.status == 'awaiting_review' %}
+    {% if task.status == 'awaiting_review' and (can_review or can_reject) %}
     <section class="card review-box" id="review">
       <h2>审核</h2>
       {% if can_review %}
@@ -156,6 +156,7 @@
       {% else %}
       <p class="muted small">只有管理员可以通过合并；你可以填写意见打回，让智能体继续改。</p>
       {% endif %}
+      {% if can_reject %}
       <form method="post" action="{{ base }}/tasks/{{ task.id }}/reject" class="form reject-form">
         {{ csrf_field() }}
         <label>修改意见
@@ -163,6 +164,7 @@
         </label>
         <button class="btn" type="submit">打回重做</button>
       </form>
+      {% endif %}
     </section>
     {% endif %}
   </div>

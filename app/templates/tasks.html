@@ -14,13 +14,11 @@
 </div>
 
 <form method="get" action="{{ base }}/tasks" class="filters">
-  {% if user.role == 'admin' %}
   <div class="seg">
     <a href="{{ base }}/tasks{{ '?status=' ~ status if status }}" class="{{ 'on' if scope != 'all' }}">我的</a>
     <a href="{{ base }}/tasks?scope=all{{ '&status=' ~ status if status }}" class="{{ 'on' if scope == 'all' }}">全部</a>
   </div>
   <input type="hidden" name="scope" value="{{ scope }}">
-  {% endif %}
   <label class="inline-label">状态
     <select name="status" data-autosubmit>
       <option value="">全部状态</option>

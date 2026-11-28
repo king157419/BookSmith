@@ -197,6 +197,24 @@ def finish_usage(job: Job) -> None:
                            + (f"（失败 {w['failed']}）" if w["failed"] else ""))
 
 
+def chapter_previews(job: Job, ch_results: list[BuildResult], full_built: bool) -> list[dict]:
+    """单章预览 PDF 作为产物。全书编过之后（worktree 里有了 main.aux）再把各章重编一次，
+    build_linux.sh 会借 main.aux 里的标签，引用其他章的地方就不再显示“??”。"""
+    from .common import copy_artifact
+    arts = []
+    for b in ch_results:
+        if not b.usable:
+            continue
+        if full_built:
+            m = re.search(r"\d+", b.target)
+            if m:
+                nb = build(job.ctx, job.ctx.workdir, chapter=int(m.group()))
+                if nb.usable:
+                    b = nb
+        arts.append(copy_artifact(b.pdf, job.ctx.out_dir, f"第{b.target.strip('第 章')}章预览.pdf", "pdf"))
+    return arts
+
+
 def build_table(builds: list[BuildResult]) -> str:
     if not builds:
         return "（没有编译）"

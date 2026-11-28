@@ -9,7 +9,7 @@ from __future__ import annotations
 from ..base import Ctx, Result
 from .checks import run_checks
 from .common import check_cancel, commit_all, copy_artifact, task_params
-from .flow import (affected_chapters, agent, build_and_fix, compose_summary, fix_checks, result, start_job,
+from .flow import (affected_chapters, agent, build_and_fix, chapter_previews, compose_summary, fix_checks, result, start_job,
                    task_header)
 
 SKILLS = ["booksmith-book", "booksmith-maintain"]
@@ -77,9 +77,6 @@ class MaintainPipeline:
         ctx.log("自检", "通过" if rep.ok else "未通过：" + "；".join(rep.problems())[:300])
 
         arts = []
-        for b in ch_results:
-            if b.usable:
-                arts.append(copy_artifact(b.pdf, ctx.out_dir, f"第{b.target.strip('第 章')}章预览.pdf", "pdf"))
 
         # 全书编译（参数 full_build=false 可跳过；章节编译没过就不浪费时间）
         full_ok = None
@@ -90,6 +87,7 @@ class MaintainPipeline:
                 arts.append(copy_artifact(fb[-1].pdf, ctx.out_dir, "全书.pdf", "pdf"))
             if not full_ok:
                 ctx.log("编译", "全书编译未通过（见说明里的错误摘要）")
+        arts = chapter_previews(job, ch_results, full_built=bool(full_ok)) + arts
         commit_all(ctx.workdir, f"agent: 维护 #{tid} 编译修复（流水线补提交）")
 
         ok = compile_ok and rep.ok and full_ok is not False

@@ -14,7 +14,7 @@ from pathlib import Path
 from ..base import Ctx, Result
 from .checks import changed_files, run_checks
 from .common import check_cancel, commit_all, copy_artifact, git, task_chapter, task_params
-from .flow import (affected_chapters, agent, build_and_fix, compose_summary, fix_checks, result, start_job,
+from .flow import (affected_chapters, agent, build_and_fix, chapter_previews, compose_summary, fix_checks, result, start_job,
                    task_header)
 
 SKILLS = ["booksmith-book", "booksmith-newchapter"]
@@ -126,15 +126,13 @@ class NewChapterPipeline:
             rep.forbidden.append(f"main.tex 改动超过一行（+{diff[0]} -{diff[1]}）")
 
         arts = []
-        for b in ch_results:
-            if b.usable:
-                arts.append(copy_artifact(b.pdf, ctx.out_dir, f"第{b.target.strip('第 章')}章预览.pdf", "pdf"))
         full_ok = None
         if compile_ok and rep.ok and params.get("full_build", True) not in (False, "false", "0", 0):
             fb = build_and_fix(job, [{}], fix_prompt_head=fix_head, title=f"出新#{tid}", max_rounds=1)
             full_ok = fb[-1].rc == 0
             if fb[-1].usable:
                 arts.append(copy_artifact(fb[-1].pdf, ctx.out_dir, "全书.pdf", "pdf"))
+        arts = chapter_previews(job, ch_results, full_built=bool(full_ok)) + arts
         commit_all(ctx.workdir, f"agent: 出新 #{tid} 编译修复（流水线补提交）")
 
         ok = compile_ok and rep.ok and full_ok is not False

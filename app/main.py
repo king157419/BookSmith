@@ -220,12 +220,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return user
 
     def can_view(user: dict, task: dict) -> bool:
+        # 内部小团队：登录用户都能查看全部任务（只读），方便同学之间互看、互评
+        return True
+
+    def can_edit(user: dict, task: dict) -> bool:
+        """取消、确认大纲、打回重做：只有任务提交人和管理员可以。"""
         return user["role"] == "admin" or task["user_id"] == user["id"]
 
-    def load_task(user: dict, task_id: int) -> dict:
+    def load_task(user: dict, task_id: int, edit: bool = False) -> dict:
         task = db.get_task(task_id)
         if task is None or not can_view(user, task):
             raise HTTPException(404, "任务不存在，或你没有权限查看。")
+        if edit and not can_edit(user, task):
+            raise HTTPException(403, "这是别人的任务，只能查看，不能操作。")
         return task
 
     def redirect(path: str, flash: str | None = None, request: Request | None = None,
@@ -435,7 +442,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/tasks")
     async def task_list(request: Request, status: str = "", scope: str = ""):
         user = require_user(request)
-        show_all = user["role"] == "admin" and scope == "all"
+        show_all = scope == "all"
         st = status if status in STATUS_LABELS else ""
         tasks = db.list_tasks(user_id=None if show_all else user["id"], status=st or None)
         used = db.tasks_created_today(user["id"])
@@ -560,9 +567,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "last_event_id": events[-1]["id"] if events else 0,
             "queue_pos": db.queue_position(task_id) if task["status"] == "queued" else None,
             "is_owner": task["user_id"] == user["id"],
+            "can_edit": can_edit(user, task),
             "can_review": user["role"] == "admin" and task["status"] == "awaiting_review",
-            "can_reject": task["status"] == "awaiting_review",
-            "can_cancel": task["status"] in CANCELLABLE,
+            "can_reject": task["status"] == "awaiting_review" and can_edit(user, task),
+            "can_cancel": task["status"] in CANCELLABLE and can_edit(user, task),
             "merge_info": merge_info,
             "attachments": task["params"].get("attachments", []),
         })
@@ -571,7 +579,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def task_cancel(request: Request, task_id: int):
         user = require_user(request)
         await read_form(request)
-        task = load_task(user, task_id)
+        task = load_task(user, task_id, edit=True)
         prev = task["status"]
         if prev not in CANCELLABLE or not db.update_task(task_id, expect_status=CANCELLABLE, status="cancelled"):
             return redirect(f"/tasks/{task_id}", "当前状态不能取消。", request, "error")
@@ -583,7 +591,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/tasks/{task_id}/outline")
     async def outline_page(request: Request, task_id: int):
         user = require_user(request)
-        task = load_task(user, task_id)
+        task = load_task(user, task_id, edit=True)
         if task["status"] != "awaiting_outline":
             return redirect(f"/tasks/{task_id}")
         return render(request, "outline.html", {"task": task,
@@ -593,7 +601,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def outline_submit(request: Request, task_id: int):
         user = require_user(request)
         form = await read_form(request)
-        task = load_task(user, task_id)
+        task = load_task(user, task_id, edit=True)
         outline = str(form.get("outline", "")).strip()
         if not outline or len(outline) > 20000:
             return render(request, "outline.html", {"task": task, "outline": outline,
@@ -638,7 +646,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def task_reject(request: Request, task_id: int):
         user = require_user(request)
         form = await read_form(request)
-        task = load_task(user, task_id)
+        task = load_task(user, task_id, edit=True)
         feedback = str(form.get("feedback", "")).strip()
         if task["status"] != "awaiting_review":
             return redirect(f"/tasks/{task_id}", "只有待审核的任务可以打回。", request, "error")

@@ -80,7 +80,9 @@ class OpenCodeRunner:
         self.config = env_path("BOOKSMITH_OPENCODE_CONFIG", bundled_config).resolve()
         selected = model or os.environ.get("BOOKSMITH_MODEL", "").strip()
         self.base_url = os.environ.get("BOOKSMITH_MODEL_BASE_URL", "").strip()
-        self.api_key = os.environ.get("BOOKSMITH_MODEL_API_KEY", "").strip()
+        # 旧部署只配了 DEEPSEEK_API_KEY：默认 DeepSeek 时沿用它
+        self.api_key = (os.environ.get("BOOKSMITH_MODEL_API_KEY", "").strip()
+                        or (os.environ.get("DEEPSEEK_API_KEY", "").strip() if not selected or selected.startswith("deepseek/") else ""))
         if self.base_url and not selected:
             raise ValueError("设置模型服务地址时，请同时填写 BOOKSMITH_MODEL=服务商/模型ID")
         self.model = selected or "deepseek/deepseek-flash"

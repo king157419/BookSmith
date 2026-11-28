@@ -66,3 +66,16 @@ def test_custom_endpoint_requires_an_explicit_model(monkeypatch, tmp_path):
     ctx = Ctx(task={}, workdir=tmp_path, out_dir=tmp_path, log=lambda *_: None, cancelled=lambda: False)
     with pytest.raises(ValueError, match="BOOKSMITH_MODEL="):
         OpenCodeRunner(ctx)
+
+
+def test_legacy_deepseek_key_still_works(monkeypatch, tmp_path):
+    """线上旧 .env 只有 DEEPSEEK_API_KEY：默认模型时继续可用，换成别家模型时不误用。"""
+    monkeypatch.delenv("BOOKSMITH_MODEL_API_KEY", raising=False)
+    monkeypatch.setenv("BOOKSMITH_MODEL_BASE_URL", "")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "legacy-deepseek-key")
+    ctx = Ctx(task={}, workdir=tmp_path, out_dir=tmp_path, log=lambda *_: None, cancelled=lambda: False)
+    monkeypatch.setenv("BOOKSMITH_MODEL", "")
+    assert OpenCodeRunner(ctx).api_key == "legacy-deepseek-key"
+    monkeypatch.setenv("BOOKSMITH_MODEL", "anthropic/x")
+    assert OpenCodeRunner(ctx).api_key == ""
+    assert "legacy-deepseek-key" not in mask("key=legacy-deepseek-key")

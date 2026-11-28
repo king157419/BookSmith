@@ -76,7 +76,7 @@ def mask(text: str) -> str:
     """隐藏已配置的模型和检索密钥，以及日志中其他疑似密钥的片段。"""
     if not text:
         return text
-    for name in ("BOOKSMITH_MODEL_API_KEY", "TAVILY_API_KEY"):
+    for name in ("BOOKSMITH_MODEL_API_KEY", "DEEPSEEK_API_KEY", "TAVILY_API_KEY"):
         key = os.environ.get(name, "").strip()
         if len(key) >= 8:
             text = text.replace(key, "***")

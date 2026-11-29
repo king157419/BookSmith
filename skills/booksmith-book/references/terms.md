@@ -12,7 +12,7 @@
 | 大语言模型（LLM） | — | 书名和正式场合用全称；正文反复出现时可用"大模型" |
 | 检索增强生成（RAG） | 检索增强、检索式生成 | 首次出现写 RAG = Retrieval-Augmented Generation（检索增强生成） |
 | 智能体（Agent） | 代理（作为 Agent 的译名） | 第 6 章起以"智能体"为主；Coding Agent、Agentic RAG、Agentic AI 保留英文 |
-| KV 缓存（正文）、KV Cache（术语表英文栏） | 键值缓存（只在术语表中文栏出现） | KV = Key-Value；负责章节是第 4 章 |
+| KV 缓存（正文）、KV Cache（术语表英文栏） | 键值缓存（只在术语表中文栏出现） | KV = Key-Value；负责章节是第 10 章 |
 | 幻觉 | 虚构、胡说 | 负责章节第 2 章（`c2:subsec:hallucination`） |
 | 致谢中称"雷州老师" | — | 不要改致谢段 |
 | MCP（Model Context Protocol，模型上下文协议）、A2A（Agent2Agent） | — | 第 7 章负责协议细节；规范措辞里 SHOULD 译"建议"，MUST 译"必须"（别把 SHOULD 写成"要求"） |
@@ -42,4 +42,4 @@
 ## 四、给不同任务的提醒
 
 - **更新型号/数据**：先找书里出现该型号的所有位置（`grep`），包括表、正文、图、习题、术语表、网页计算器相关数字；改完保证各处一致。时效内容必须有来源，没有来源就保留旧写法并标"待核实"。
-- **全书统一术语**：先 `grep -rn "旧写法" chapters ch4 front --include=*.tex` 列出全部出现位置，再逐处判断：术语表英文栏、引用的论文标题、专有名词、引文原文、已定的例外（如上表）不改；`review/`、`notes/`、`tex/` 目录不改。
+- **全书统一术语**：先 `grep -rn "旧写法" chapters front appendix --include=*.tex` 列出全部出现位置，再逐处判断：术语表英文栏、引用的论文标题、专有名词、引文原文、已定的例外（如上表）不改；`notes/`、`素材/` 目录不改。

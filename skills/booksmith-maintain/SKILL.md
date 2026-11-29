@@ -23,8 +23,8 @@ description: 维护已有书稿内容的标准流程：按需求（老师批注�
 ### 2. 定位
 
 ```
-grep -rn "关键词" chapters ch4 front --include=*.tex      # 不要搜 review/ notes/ tex/（旧稿、记录）
-grep -rn "label{c3:fig:rlhf}\|ref{c3:fig:rlhf}" chapters ch4 front --include=*.tex
+grep -rn "关键词" chapters front appendix --include=*.tex      # 不要搜 素材/ notes/（旧书参考、记录）
+grep -rn "label{c3:fig:rlhf}\|ref{c3:fig:rlhf}" chapters front appendix --include=*.tex
 ```
 
 - 批注通常给"第 N 章 第 M 节 / 第 K 页 / 一段原文"。用原文里一小段独特的词去 grep，比用页码可靠。
@@ -123,7 +123,7 @@ git commit -m "<中文提交信息>"
 
 ### B. 更新数据 / 型号
 
-1. 先 `grep` 全书该数据出现的所有位置（含旧写法的多种拼写）：`grep -rn "GPT-5\|GPT‑5" chapters ch4 front --include=*.tex`。
+1. 先 `grep` 全书该数据出现的所有位置（含旧写法的多种拼写）：`grep -rn "GPT-5\|GPT‑5" chapters front appendix --include=*.tex`。
 2. 每处判断：是"当前状态"类陈述（要更新），还是"历史事实"类陈述（如"2023 年发布的 GPT-4"，不能改）。
 3. 更新需要**来源**：任务里给的链接/文字、书里已有的引用，或你用联网检索查到并 extract 读过原文的页面（官方发布页优先）。写成"截至 2026 年 11 月，……"并 `\cite`（新来源按下方体例补进本章文献表），说明里写出处。来源只有媒体报道或传闻时，正文里要写明（如"据 Axios 报道"），保持现有章节的做法。
 4. 数字联动：改了一个型号的参数量/价格/窗口长度，凡是用它做例题的地方（显存估算、成本估算）都要重算，并同步习题提示与小结公式表。重算过程写进说明。
@@ -133,7 +133,7 @@ git commit -m "<中文提交信息>"
 
 1. **先列清单，不要先替换**：
    ```
-   grep -rn "旧写法" chapters ch4 front --include=*.tex    # 把输出的位置记在说明里，不要写文件
+   grep -rn "旧写法" chapters front appendix --include=*.tex    # 把输出的位置记在说明里，不要写文件
    ```
    注意变体（全半角、空格："Harness工程"/"Harness 工程"）。
 2. **逐处分类**，写成表放进说明：

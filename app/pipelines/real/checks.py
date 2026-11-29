@@ -217,7 +217,7 @@ class CheckReport:
         return out
 
 
-FORBIDDEN = ("bookstyle.sty", "bookbook.sty", "pandoc-shim.tex", "fonts.tex", "tools/")
+FORBIDDEN = ("bookstyle.sty", "bookbook.sty", "pandoc-shim.tex", "fonts.tex", "tools/", "素材/")
 
 
 def run_checks(workdir: Path, *, allow_shrink: bool = False, build_logs: list[str] | None = None,

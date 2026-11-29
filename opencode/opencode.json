@@ -19,8 +19,19 @@
           "tool_call": true,
           "reasoning": true,
           "attachment": true,
-          "modalities": { "input": ["text", "image"], "output": ["text"] },
-          "limit": { "context": 400000, "output": 64000 }
+          "modalities": {
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 400000,
+            "output": 64000
+          }
         }
       }
     }
@@ -44,7 +55,9 @@
       ".opencode/**": "deny",
       "*.sty": "deny",
       "fonts.tex": "deny",
-      "pandoc-shim.tex": "deny"
+      "pandoc-shim.tex": "deny",
+      "素材/*": "deny",
+      "素材/**": "deny"
     },
     "bash": {
       "*": "deny",

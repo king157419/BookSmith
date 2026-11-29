@@ -160,7 +160,7 @@ $\sigma(z)=1/(1+e^{-z})$ 是 sigmoid 函数……
 - 公式后的"其中"说明紧接着写，逐个符号解释。不要编号的公式用 `equation*`。
 - 数学里的粗体向量用 `\boldsymbol{m}`（合订本已重定义为 `\symbfit`）。
 - 下标里的文字用 `\mathrm{}`：`M_{\mathrm{weight}}`。
-- 不要在正文先用 `\textsubscript`（会弄坏第 4 章的 pgfplots 图），写下标用数学模式。
+- 不要在正文先用 `\textsubscript`（会弄坏 pgfplots 图），写下标用数学模式。
 
 ## 10. 节、小节与小结
 

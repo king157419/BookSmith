@@ -107,7 +107,14 @@ def describe(cred: dict | None) -> str:
         return f"GitHub Copilot（{cred.get('account') or '已登录'}）· {model}"
     if mode == "chatgpt":
         return f"ChatGPT 会员（{cred.get('account') or '已登录'}）· {model}"
+    if mode == "free":
+        return f"OpenCode 免费模型 · {model}"
     return ""
+
+
+def free_cred(model: str) -> dict:
+    """OpenCode 自带的免费模型（opencode/xxx-free），不需要 Key，也不需要登录。"""
+    return {"mode": "free", "provider": "opencode", "model": model}
 
 
 def secrets_of(cred: dict | None) -> list[str]:

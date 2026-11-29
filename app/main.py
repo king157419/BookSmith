@@ -234,7 +234,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     def model_missing(user_id: int) -> bool:
         """真实流水线 + 只许管理员用服务器密钥时，成员必须先配自己的模型。"""
-        if settings.pipelines != "real" or settings.shared_model_for == "all":
+        if settings.pipelines != "real" or settings.shared_model_for == "all" or settings.member_default_model:
             return False
         u = db.get_user(user_id)
         return bool(u) and u["role"] != "admin" and creds.get(user_id) is None
@@ -658,7 +658,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "flow": {"kind": flow["kind"], "user_code": flow["user_code"],
                      "verify_url": flow["verify_url"]} if flow else None,
             "error": error, "form": form or {}, "is_admin": user["role"] == "admin",
-            "must_configure": settings.pipelines == "real" and settings.shared_model_for != "all",
+            "must_configure": settings.pipelines == "real" and settings.shared_model_for != "all"
+                              and not settings.member_default_model,
+            "free_default": (settings.member_default_model.partition("/")[2] or settings.member_default_model)
+                            if settings.pipelines == "real" and settings.shared_model_for != "all" else "",
         }, status_code)
 
     @app.get("/me/model")

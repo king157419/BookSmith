@@ -91,6 +91,7 @@ def test_member_must_configure_model_when_real(admin_client: Client, monkeypatch
     c = admin_client
     m = member(c)
     c.app.state.settings.pipelines = "real"          # 只检查策略；这里不跑任务
+    c.app.state.settings.member_default_model = ""   # 关掉免费兜底：成员必须自己配
     r = m.new_task()
     assert r.status_code == 400 and "我的模型" in r.text
     assert "还没有配置自己的模型" in m.get("/tasks/new").text
@@ -199,3 +200,33 @@ def test_book_page_and_annotations_to_task(admin_client: Client):
     new_tid = int(r.headers["location"].rsplit("/", 1)[1])
     lst = m.get(f"/api/artifacts/{aid}/annotations").json()["annotations"]
     assert {a["status"] for a in lst} == {"used"} and {a["used_in_task"] for a in lst} == {new_tid}
+
+
+def test_member_falls_back_to_free_model(admin_client: Client):
+    c = admin_client
+    m = member(c)
+    c.app.state.settings.pipelines = "real"
+    assert c.app.state.settings.member_default_model == "opencode/deepseek-v4.1-flash-free"
+    page = m.get("/me/model").text
+    assert "先用免费模型" in page and "deepseek-v4.1-flash-free" in page
+    assert "还没有配置自己的模型" not in m.get("/tasks/new").text
+    assert m.new_task().status_code == 303
+
+
+def test_runner_free_model_needs_no_key(tmp_path, monkeypatch):
+    monkeypatch.setenv("BOOKSMITH_MODEL_API_KEY", "server-admin-key-123")
+    monkeypatch.setenv("BOOKSMITH_OPENCODE_HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("BOOKSMITH_OPENCODE_CONFIG", raising=False)
+    cred = model_creds.free_cred("opencode/deepseek-v4.1-flash-free")
+    assert model_creds.describe(cred) == "OpenCode 免费模型 · deepseek-v4.1-flash-free"
+    runner = OpenCodeRunner(_ctx(tmp_path, cred))
+    assert runner.model == "opencode/deepseek-v4.1-flash-free" and runner.api_key == ""
+
+    def call(prompt, title, files, step, env):
+        cfg = json.loads(env["OPENCODE_CONFIG_CONTENT"])
+        assert cfg["model"] == "opencode/deepseek-v4.1-flash-free"
+        assert "apiKey" not in json.dumps(cfg) and "server-admin-key-123" not in json.dumps(env)
+        return RunResult(ok=True)
+
+    monkeypatch.setattr(runner, "_run_once", call)
+    assert runner.run("hi", title="t").ok

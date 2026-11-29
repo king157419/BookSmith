@@ -48,6 +48,8 @@ class Settings:
     default_quota: int = 10
     # 谁可以用服务器 .env 里的模型密钥：admin（默认，成员必须在「我的模型」里配自己的）| all
     shared_model_for: str = "admin"
+    # 成员没配自己的模型时用的模型（OpenCode 自带的限时免费模型，不用 Key）；空串表示必须自己配
+    member_default_model: str = "opencode/deepseek-v4.1-flash-free"
     extra: dict = field(default_factory=dict)
 
     @classmethod
@@ -64,6 +66,7 @@ class Settings:
             pipelines=env.get("BOOKSMITH_PIPELINES", "fake").strip() or "fake",
             start_worker=env.get("BOOKSMITH_WORKER", "1") not in ("0", "false", "no"),
             shared_model_for="all" if env.get("BOOKSMITH_SHARED_MODEL", "").strip().lower() == "all" else "admin",
+            member_default_model=env.get("BOOKSMITH_MEMBER_DEFAULT_MODEL", cls.member_default_model).strip(),
         )
 
     def __post_init__(self) -> None:

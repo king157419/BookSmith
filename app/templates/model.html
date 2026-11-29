@@ -5,7 +5,7 @@
 <div class="page-head">
   <div>
     <h1>我的模型</h1>
-    <p class="muted">你提交的任务（包括打回重做）都用这里配的模型，费用记在你自己的账上。三种方式选一种就行。</p>
+    <p class="muted">你提交的任务（包括打回重做）都用这里配的模型，费用记在你自己的账上。三种方式选一种就行；不配也能先用免费模型。</p>
   </div>
 </div>
 {{ form_error(error) }}
@@ -29,11 +29,14 @@
       <button class="btn" type="submit">保存</button>
     </form>
     {% endif %}
-    <form method="post" action="{{ base }}/me/model/delete" class="inline" data-confirm="删除后要重新填写或登录才能提交任务，确定吗？">
+    <form method="post" action="{{ base }}/me/model/delete" class="inline" data-confirm="删除这份配置，确定吗？">
       {{ csrf_field() }}<button class="btn btn-danger-ghost" type="submit">删除这份配置</button>
     </form>
   {% elif is_admin %}
     <p class="muted">还没配。你是管理员，没配时用服务器上的默认模型。</p>
+  {% elif free_default %}
+    <p><b>还没配，先用免费模型：OpenCode 自带的 {{ free_default }}</b></p>
+    <p class="small muted">不用 Key、不花钱，可以直接提交任务。它是 OpenCode 限时免费提供的，大家共用一个出口，人多时可能变慢或被限流，哪天也可能停止免费。遇到这些情况，在下面配一个自己的模型就行。</p>
   {% elif not must_configure %}
     <p class="muted">还没配。现在可以先用服务器上的默认模型。</p>
   {% else %}

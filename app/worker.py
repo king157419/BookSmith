@@ -18,7 +18,7 @@ from . import chapters, pipelines
 from .bookrepo import BookRepo, RepoError, branch_name
 from .config import Settings
 from .db import ARTIFACT_KINDS, DB
-from .model_creds import CredStore, describe
+from .model_creds import CredStore, describe, free_cred
 from .pipelines.base import RESULT_STATUSES, Ctx, PipelineCancelled, Result
 
 log = logging.getLogger("booksmith.worker")
@@ -139,8 +139,12 @@ class Worker:
         elif self.settings.pipelines == "real" and self.settings.shared_model_for != "all":
             u = db.get_user(owner)
             if not u or u["role"] != "admin":
-                self._finish_failed(tid, "提交人还没有配置自己的模型。请先在「我的模型」里填 API Key 或登录账号，再重新提交。")
-                return
+                if self.settings.member_default_model:
+                    cred = free_cred(self.settings.member_default_model)
+                    logf("worker", f"提交人没配自己的模型，使用{describe(cred)}（限时免费；不稳定时请在「我的模型」里配自己的）")
+                else:
+                    self._finish_failed(tid, "提交人还没有配置自己的模型。请先在「我的模型」里填 API Key 或登录账号，再重新提交。")
+                    return
         allowed = chapters.allowed_for(db, db.get_user(owner))
         if allowed is not None:
             logf("worker", "章节分工：只能改" + (chapters.label(allowed) if allowed else "公共文件（没有分到章）"))

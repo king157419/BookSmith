@@ -193,17 +193,23 @@ class Worker:
             db.update_task(tid, expect_status="running", status="awaiting_outline", summary=result.summary)
             logf("worker", "大纲已生成，等待确认")
         elif result.status == "awaiting_review":
-            try:
-                diff = self.repo.diff(branch)
-                (out_dir / "changes.diff").write_text(diff, encoding="utf-8")
-                if not any(a["name"] == "changes.diff" for a in db.list_artifacts(tid)):
-                    db.add_artifact(tid, "changes.diff", str(out_dir / "changes.diff"), "diff")
-            except RepoError as e:
-                logf("worker", f"生成 diff 失败：{e}", "warn")
+            self._save_diff(tid, branch, out_dir, logf)
             db.update_task(tid, expect_status="running", status="awaiting_review", summary=result.summary)
             logf("worker", "完成，等待审核")
         else:
+            self._save_diff(tid, branch, out_dir, logf)  # 失败也留下改动对比，"继续修改"时能看、能逐行写意见
             self._finish_failed(tid, "流水线报告失败", summary=result.summary)
+
+    def _save_diff(self, tid: int, branch: str, out_dir: Path, logf) -> None:
+        try:
+            diff = self.repo.diff(branch)
+            if not diff.strip():
+                return
+            (out_dir / "changes.diff").write_text(diff, encoding="utf-8")
+            if not any(a["name"] == "changes.diff" for a in self.db.list_artifacts(tid)):
+                self.db.add_artifact(tid, "changes.diff", str(out_dir / "changes.diff"), "diff")
+        except Exception as e:
+            logf("worker", f"生成 diff 失败：{e}", "warn")
 
     def _register_artifacts(self, tid: int, out_dir: Path, artifacts: list[dict]) -> None:
         out_real = out_dir.resolve()

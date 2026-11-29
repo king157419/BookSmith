@@ -484,3 +484,47 @@ table.diff td { padding: 0 .8rem; white-space: pre; tab-size: 4; }
 .nav a { white-space: nowrap; }
 .pdfv-anns .card-head .btn { max-width: 100%; white-space: normal; text-align: left; }
 #chapters textarea { width: 100%; font-size: .85rem; line-height: 1.6; }
+
+/* 下一步卡片（仿 Claude Code 结束时的 next-step 框：一句结论 + 主操作） */
+.next-step { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap;
+  border-color: var(--accent); background: color-mix(in srgb, var(--accent-soft) 55%, var(--surface)); }
+.next-step.next-fail { border-color: var(--warn); background: color-mix(in srgb, var(--warn-soft) 70%, var(--surface)); }
+.next-text { display: flex; flex-direction: column; gap: .25rem; min-width: 0; flex: 1 1 22rem; }
+.next-title { font-size: 1.02rem; }
+.next-actions { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; }
+
+/* 改动对比：行号 + 逐行意见（仿 Claude Code 的 diff 行内评论） */
+.diff-index { list-style: none; padding: 0; margin: 0 0 .8rem; display: grid; gap: .2rem; }
+.diff-index a { overflow-wrap: anywhere; }
+.lc-tip { margin: 0 0 .6rem; }
+table.diff td.ln { width: 1%; min-width: 3.2em; padding: 0 .45rem; text-align: right; color: var(--muted);
+  user-select: none; border-right: 1px solid var(--line); position: relative; font-size: .74rem; }
+table.diff td.code { width: 100%; }
+.lc-add { position: absolute; left: -2px; top: 50%; transform: translateY(-50%); width: 1.25rem; height: 1.25rem;
+  padding: 0; border-radius: 5px; border: 1px solid var(--accent); background: var(--accent); color: var(--accent-ink);
+  font: 600 .85rem/1 var(--font); cursor: pointer; opacity: 0; }
+tr:hover > td > .lc-add, .lc-add:focus-visible { opacity: 1; }
+@media (hover: none) { .lc-add { opacity: .55; } }
+tr.lc-row > td { background: var(--surface) !important; white-space: normal !important; padding: .5rem .8rem !important;
+  font-family: var(--font); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.lc-box { display: grid; gap: .45rem; max-width: 46rem; }
+.lc-box textarea { width: 100%; min-height: 4.2rem; font: inherit; }
+.lc-box .lc-btns { display: flex; gap: .4rem; flex-wrap: wrap; align-items: center; }
+.lc-saved { display: flex; gap: .6rem; align-items: flex-start; max-width: 46rem; color: var(--ink); }
+.lc-saved .lc-text { flex: 1; white-space: pre-wrap; overflow-wrap: anywhere; }
+.lc-badge { flex: none; font-size: .72rem; padding: .05rem .4rem; border-radius: 4px; background: var(--accent-soft); color: var(--accent); }
+.lc-link { background: none; border: 0; padding: 0; color: var(--accent); cursor: pointer; font: inherit; font-size: .82rem; }
+.lc-tray { border: 1px solid var(--line); border-radius: 10px; padding: .6rem .8rem; margin-bottom: .8rem; background: var(--surface-2); }
+.lc-tray ol { margin: .4rem 0 0; padding-left: 1.3rem; display: grid; gap: .3rem; font-size: .86rem; }
+.lc-tray .mono { font-size: .78rem; color: var(--muted); }
+
+/* 进度：步骤换了就加一条分隔（仿 Claude Code 的章节分隔） */
+.events li.ev-step { display: block; margin-top: .5rem; padding: .15rem 0; font-size: .78rem; font-weight: 600;
+  color: var(--accent); border-bottom: 1px dashed var(--line); }
+
+/* 重复提交提醒 */
+.dup-box { border-color: var(--warn); }
+.dup-list { margin: .3rem 0 .6rem; padding-left: 1.2rem; display: grid; gap: .5rem; }
+.dup-list li > span { display: block; }
+.check-line { display: flex; gap: .5rem; align-items: center; font-weight: 600; }
+.check-line input { width: auto; }

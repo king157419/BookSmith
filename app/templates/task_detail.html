@@ -23,9 +23,6 @@
   </div>
   {% endif %}
   <div class="actions">
-    {% if task.status == 'awaiting_outline' and can_edit %}
-    <a class="btn btn-primary" href="{{ base }}/tasks/{{ task.id }}/outline">确认大纲</a>
-    {% endif %}
     {% if can_cancel %}
     <form method="post" action="{{ base }}/tasks/{{ task.id }}/cancel" class="inline" data-confirm="确定取消这个任务吗？进行中的改动会被丢弃。">
       {{ csrf_field() }}<button class="btn btn-danger-ghost" type="submit">取消任务</button>
@@ -33,6 +30,30 @@
     {% endif %}
   </div>
 </div>
+
+{% if task.status in ('awaiting_review', 'failed', 'awaiting_outline') and (can_edit or can_review) %}
+<section class="next-step card {{ 'next-fail' if task.status == 'failed' else '' }}" aria-label="下一步">
+  <div class="next-text">
+    <b class="next-title">{% if task.status == 'awaiting_review' %}写好了，等你审核{% elif task.status == 'failed' %}这一轮没有完成{% else %}大纲写好了，等你确认{% endif %}</b>
+    {% if outcome %}<span class="small">{{ outcome }}</span>{% endif %}
+    {% if task.status == 'failed' and can_reject %}<span class="small muted">已经写好的内容都留在分支上。写几句意见（也可以在下面的改动里逐行写），点「继续修改」就会在这个基础上接着改，不用重新提交。</span>{% endif %}
+  </div>
+  <div class="next-actions">
+    {% if task.status == 'awaiting_outline' %}
+      <a class="btn btn-primary" href="{{ base }}/tasks/{{ task.id }}/outline">确认大纲</a>
+    {% else %}
+      {% if can_review and task.status == 'awaiting_review' %}
+      <form method="post" action="{{ base }}/tasks/{{ task.id }}/approve" class="inline" data-confirm="确认通过并把分支 {{ task.branch }} 合并进 master？">
+        {{ csrf_field() }}<button class="btn btn-primary" type="submit">通过并合并</button>
+      </form>
+      {% endif %}
+      {% if can_reject %}<a class="btn {{ 'btn-primary' if not (can_review and task.status == 'awaiting_review') }}" href="#review">{{ '继续修改' if task.status == 'failed' else '写意见打回' }}</a>{% endif %}
+      {% if diff %}<a class="btn" href="#changes">看改动 <span class="add-n">+{{ diff.total_added }}</span> <span class="del-n">−{{ diff.total_removed }}</span></a>{% endif %}
+      {% if pdfs %}<a class="btn" href="#pdf">看 PDF</a>{% endif %}
+    {% endif %}
+  </div>
+</section>
+{% endif %}
 
 {% if merge_info and task.status == 'merged' %}
 <div class="flash flash-ok">{{ merge_info }}</div>
@@ -85,7 +106,7 @@
     {% endif %}
 
     {% if pdfs %}
-    <section class="card">
+    <section class="card" id="pdf">
       <h2>PDF 预览与批注</h2>
       {% set pdf_mode = 'task' %}
       {% include "_pdfviewer.html" %}
@@ -93,7 +114,8 @@
     {% endif %}
 
     {% if diff_art %}
-    <section class="card">
+    {% set commentable = can_reject %}
+    <section class="card" id="changes">
       <div class="card-head">
         <h2>改动对比</h2>
         {% if diff %}<span class="small"><span class="add-n">+{{ diff.total_added }}</span> <span class="del-n">−{{ diff.total_removed }}</span> · {{ diff.files|length }} 个文件</span>{% endif %}
@@ -102,8 +124,14 @@
       <div class="flash flash-warn">改动较大，下面只显示了一部分。<a href="{{ base }}/tasks/{{ task.id }}/artifacts/{{ diff_art.id }}?download=1">下载完整 diff</a></div>
       {% endif %}
       {% if diff and diff.files %}
+      {% if commentable %}<p class="small muted lc-tip">把鼠标移到某一行，点行号旁边的 <b>+</b> 就能对这一行写意见；可以写很多条，最后在下面「{{ '继续修改' if task.status == 'failed' else '审核' }}」里一起提交。</p>{% endif %}
+      {% if diff.files|length > 1 %}
+      <ul class="diff-index small">
+        {% for f in diff.files %}<li><a href="#df-{{ loop.index }}" class="mono">{{ f.name }}</a> <span class="add-n">+{{ f.added }}</span> <span class="del-n">−{{ f.removed }}</span></li>{% endfor %}
+      </ul>
+      {% endif %}
       {% for f in diff.files %}
-      <details class="diff-file" {{ 'open' if diff.files|length <= 6 and f.lines|length <= 300 }}>
+      <details class="diff-file" id="df-{{ loop.index }}" data-path="{{ f.old if f.new == '/dev/null' else f.new }}" {{ 'open' if diff.files|length <= 6 and f.lines|length <= 300 }}>
         <summary>
           <span class="diff-status ds-{{ f.status }}">{{ f.status }}</span>
           <span class="mono diff-name">{{ f.name }}</span>
@@ -113,7 +141,11 @@
         <p class="muted small pad">二进制文件，不显示内容。</p>
         {% else %}
         <div class="diff-body"><table class="diff"><tbody>
-          {% for l in f.lines %}<tr class="dl-{{ l.kind }}"><td>{{ l.text }}</td></tr>{% endfor %}
+          {% for l in f.lines %}
+          {% if l.kind in ('hunk', 'meta') %}<tr class="dl-{{ l.kind }}"><td colspan="3">{{ l.text }}</td></tr>
+          {% else %}<tr class="dl-{{ l.kind }}"{% if commentable %} data-side="{{ 'old' if l.kind == 'del' else 'new' }}" data-line="{{ l.old_no if l.kind == 'del' else l.new_no }}"{% endif %}><td class="ln">{{ l.old_no or '' }}</td><td class="ln">{% if commentable %}<button type="button" class="lc-add" aria-label="对这一行写意见" title="对这一行写意见">+</button>{% endif %}{{ l.new_no or '' }}</td><td class="code">{{ l.text }}</td></tr>
+          {% endif %}
+          {% endfor %}
         </tbody></table></div>
         {% if f.truncated %}<p class="muted small pad">此文件还有 {{ f.hidden_lines }} 行未显示。</p>{% endif %}
         {% endif %}
@@ -136,28 +168,33 @@
     </section>
     {% endif %}
 
-    {% if task.status == 'awaiting_review' and (can_review or can_reject) %}
+    {% if task.status in ('awaiting_review', 'failed') and (can_review or can_reject) %}
     <section class="card review-box" id="review">
-      <h2>审核</h2>
+      <h2>{{ '继续修改' if task.status == 'failed' else '审核' }}</h2>
       {% if touched %}
       <p class="small">这次改动涉及：{% for c in touched %}<span class="{{ 'chip-warn' if c.foreign }}">第 {{ c.num }} 章{% if c.username %}（{{ c.username }}）{% endif %}</span>{{ '、' if not loop.last }}{% endfor %}</p>
       {% if touched|selectattr('foreign')|list %}<div class="flash flash-warn" role="status">改到了不是提交人负责的章，合并前请先和那一章的负责人确认。</div>{% endif %}
       {% endif %}
-      {% if can_review %}
+      {% if can_review and task.status == 'awaiting_review' %}
       <form method="post" action="{{ base }}/tasks/{{ task.id }}/approve" class="inline" data-confirm="确认通过并把分支 {{ task.branch }} 合并进 master？">
         {{ csrf_field() }}
         <button class="btn btn-primary" type="submit">通过并合并</button>
       </form>
-      {% else %}
+      {% elif task.status == 'awaiting_review' %}
       <p class="muted small">只有管理员可以通过合并；你可以填写意见打回，让智能体继续改。</p>
       {% endif %}
       {% if can_reject %}
-      <form method="post" action="{{ base }}/tasks/{{ task.id }}/reject" class="form reject-form">
+      <form method="post" action="{{ base }}/tasks/{{ task.id }}/reject" class="form reject-form" data-lc-form data-task-id="{{ task.id }}">
         {{ csrf_field() }}
-        <label>修改意见
-          <textarea name="feedback" rows="4" required maxlength="20000" placeholder="哪里不对、希望怎么改。会作为新一轮任务的输入，在同一分支上继续修改。"></textarea>
+        <input type="hidden" name="line_comments" value="" data-lc-input>
+        <div class="lc-tray" data-lc-tray hidden>
+          <b>逐行意见 <span data-lc-count>0</span> 条</b>
+          <ol data-lc-list></ol>
+        </div>
+        <label>{{ '还要它怎么改' if task.status == 'failed' else '总体意见' }} <span class="hint">可以只写逐行意见，这里留空；Ctrl+Enter 提交</span>
+          <textarea name="feedback" rows="4" maxlength="20000" placeholder="哪里不对、希望怎么改。会作为新一轮任务的输入，在同一分支上接着改，已经写好的内容会保留。"></textarea>
         </label>
-        <button class="btn" type="submit">打回重做</button>
+        <button class="btn {{ 'btn-primary' if task.status == 'failed' }}" type="submit">{{ '继续修改' if task.status == 'failed' else '打回修改' }}</button>
       </form>
       {% endif %}
     </section>
@@ -174,6 +211,7 @@
       <p class="small muted live-state" data-live-state>{% if active %}实时更新中…{% endif %}</p>
       <ol class="events" data-events>
         {% for e in events %}
+        {% if loop.first or loop.previtem.step != e.step %}<li class="ev-step">{{ e.step }}</li>{% endif %}
         <li class="ev ev-{{ e.level }}"><time>{{ e.ts[11:19] }}</time><b>{{ e.step }}</b><span>{{ e.message }}</span></li>
         {% endfor %}
       </ol>

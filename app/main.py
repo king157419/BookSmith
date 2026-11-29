@@ -56,6 +56,8 @@ SLIDE_STYLES = [("pptmaster-template", "默认模板（套用服务器上的课�
 SLIDE_STYLE_VALUES = [v for v, _ in SLIDE_STYLES]
 ROLE_LABELS = {"admin": "管理员", "member": "成员"}
 CANCELLABLE = ("queued", "running", "awaiting_outline", "awaiting_review")
+CONTINUABLE = ("awaiting_review", "failed")   # 可以写意见让智能体在同一分支上接着改
+
 ALLOWED_UPLOAD_EXT = {".pdf", ".pptx", ".potx", ".ppt", ".docx", ".doc", ".png", ".jpg",
                       ".jpeg", ".txt", ".md", ".tex", ".zip"}
 
@@ -520,13 +522,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         form = await read_form(request, settings.max_upload_bytes)
         values = {k: str(form.get(k, "")).strip()
                   for k in ("kind", "title", "request", "chapter", "count", "style", "pages", "sections",
-                            "annotation_ids")}
+                            "annotation_ids", "confirm_dup")}
         used = db.tasks_created_today(user["id"])
         page_ctx = {"form": values, "used_today": used, "quota": user["daily_quota"],
                     "max_upload": _filesize(settings.max_upload_bytes), **chapter_ctx(user)}
 
-        def fail(msg: str, code: int = 400):
-            return render(request, "new_task.html", {**page_ctx, "error": msg}, code)
+        def fail(msg: str, code: int = 400, **extra):
+            return render(request, "new_task.html", {**page_ctx, "error": msg, **extra}, code)
 
         kind = values["kind"]
         if kind not in KINDS:
@@ -586,6 +588,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return fail(f"今天的任务额度已用完（{used}/{user['daily_quota']}），明天再来或联系管理员。", 429)
         if model_missing(user["id"]):
             return fail(NEED_MODEL)
+        if params.get("chapter") is not None and values["confirm_dup"] != "1":
+            dups = db.open_tasks_for_chapter(kind, params["chapter"], user["id"])
+            if dups:
+                return fail(f"第 {params['chapter']} 章已经有{KIND_LABELS.get(kind, kind)}任务在进行，先看看是不是重复了。",
+                            409, dup_tasks=dups)
 
         uploads = [f for f in form.getlist("attachments") if isinstance(f, UploadFile) and f.filename]
         total = 0
@@ -642,7 +649,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "is_owner": task["user_id"] == user["id"],
             "can_edit": can_edit(user, task),
             "can_review": user["role"] == "admin" and task["status"] == "awaiting_review",
-            "can_reject": task["status"] == "awaiting_review" and can_edit(user, task),
+            "can_reject": task["status"] in CONTINUABLE and bool(task.get("branch")) and can_edit(user, task),
+            "outcome": outcome_line(task),
             "can_cancel": task["status"] in CANCELLABLE and can_edit(user, task),
             "merge_info": merge_info,
             "attachments": task["params"].get("attachments", []),
@@ -879,27 +887,31 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         user = require_user(request)
         form = await read_form(request)
         task = load_task(user, task_id, edit=True)
-        feedback = str(form.get("feedback", "")).strip()
-        if task["status"] != "awaiting_review":
-            return redirect(f"/tasks/{task_id}", "只有待审核的任务可以打回。", request, "error")
-        if not feedback or len(feedback) > 20000:
-            return redirect(f"/tasks/{task_id}", "请填写修改意见（最多 20000 字）。", request, "error")
+        feedback = compose_feedback(str(form.get("feedback", "")), str(form.get("line_comments", "")))
+        if task["status"] not in CONTINUABLE or not task.get("branch"):
+            return redirect(f"/tasks/{task_id}", "只有待审核或失败的任务可以写意见继续修改。", request, "error")
+        if not feedback or len(feedback) > 30000:
+            return redirect(f"/tasks/{task_id}", "请填写修改意见，或在改动对比里逐行写意见（总共最多 30000 字）。",
+                            request, "error")
         if user["role"] != "admin":
             used = db.tasks_created_today(user["id"])
             if used >= user["daily_quota"]:
                 return redirect(f"/tasks/{task_id}", "今天的任务额度已用完，不能再提意见重做。", request, "error")
         if model_missing(task["user_id"]):
             return redirect(f"/tasks/{task_id}", "提交人还没有配置自己的模型。" + NEED_MODEL, request, "error")
-        if not db.update_task(task_id, expect_status="awaiting_review", status="rejected", feedback=feedback):
+        was_failed = task["status"] == "failed"
+        if not db.update_task(task_id, expect_status=CONTINUABLE, status="rejected", feedback=feedback):
             return redirect(f"/tasks/{task_id}", "任务状态已变化，请刷新。", request, "error")
         child = db.create_task(user_id=task["user_id"], kind=task["kind"], title=task["title"],
                                request=task["request"], params=task["params"], parent_id=task_id,
                                branch=task["branch"], outline=task.get("outline"), feedback=feedback)
-        db.add_event(task_id, "打回", f"{user['username']} 打回，意见已转为子任务 #{child}", "warn")
-        db.add_event(child, "提交", f"由任务 #{task_id} 打回生成，在同一分支 {task['branch']} 上继续修改")
+        verb = "继续修改" if was_failed else "打回"
+        db.add_event(task_id, verb, f"{user['username']} {verb}，意见已转为子任务 #{child}", "warn")
+        db.add_event(child, "提交", f"由任务 #{task_id} {verb}生成，在同一分支 {task['branch']} 上接着改"
+                                    "（上一轮已经写好的内容都保留）")
         repo.remove_worktree(task_id)
         worker.wake()
-        return redirect(f"/tasks/{child}", "已打回，修改意见已作为新任务排队。", request)
+        return redirect(f"/tasks/{child}", f"已{verb}，意见已作为新一轮任务排队。", request)
 
     # ---------------------------------------------------------- artifacts
     def _send_file(path: Path, name: str, download: bool) -> FileResponse:
@@ -1071,6 +1083,49 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         request, "ok" if ok else "error")
 
     return app
+
+
+def compose_feedback(text: str, line_comments: str) -> str:
+    """把总体意见和改动对比里的逐行意见合成一份给智能体的修改意见。
+
+    line_comments 是前端传来的 JSON 数组：{file, side: "new"|"old", line, quote, comment}。
+    side=new 的行号是分支里（改动后）文件的行号；side=old 表示意见写在被删掉的行上。
+    """
+    text = (text or "").strip()
+    try:
+        items = json.loads(line_comments) if line_comments.strip() else []
+    except (json.JSONDecodeError, AttributeError):
+        items = []
+    rows = []
+    for it in items[:200] if isinstance(items, list) else []:
+        if not isinstance(it, dict):
+            continue
+        comment = str(it.get("comment", "")).strip()[:4000]
+        file = str(it.get("file", "")).strip()[:300]
+        if not comment or not file:
+            continue
+        try:
+            line = int(it.get("line") or 0)
+        except (TypeError, ValueError):
+            line = 0
+        quote = " ".join(str(it.get("quote", "")).split())[:200]
+        where = (f"被删掉的原第 {line} 行" if it.get("side") == "old" else f"第 {line} 行") if line else "某处"
+        rows.append(f"{len(rows) + 1}. `{file}` {where}" + (f"：「{quote}」" if quote else "") +
+                    f"\n   意见：{comment}")
+    if not rows:
+        return text
+    head = ("## 逐行意见（审核人在改动对比里逐行写的；行号是你这条分支上文件现在的行号，"
+            "“被删掉的原第 N 行”指 master 上原文件的行号。行号可能因你修改而偏移，以引用的原文为准定位）")
+    return ((text + "\n\n") if text else "") + head + "\n\n" + "\n".join(rows)
+
+
+def outcome_line(task: dict) -> str:
+    """说明里第一行以 ✅ / ❌ 开头的结论（流水线写的），没有就空。用于页面顶部的"下一步"卡片。"""
+    for line in (task.get("summary") or "").splitlines():
+        line = line.strip()
+        if line.startswith(("✅", "❌")):
+            return line
+    return ""
 
 
 def _json_or_none(text):

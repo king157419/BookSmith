@@ -108,7 +108,7 @@ def test_chapter_plan_limits_members(admin_client: Client):
     assert "还没有分到负责的章节" in m3.get("/tasks/new").text
     assert m3.new_task().status_code == 403
     # 管理员不受限制
-    assert c.new_task(chapter=5).status_code == 303
+    assert c.new_task(chapter=5, confirm_dup=1).status_code == 303
     # 书稿批注页能看到分工
     assert "章节分工" in m2.get("/book").text
 

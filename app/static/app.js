@@ -110,6 +110,12 @@
     var addEvent = function (ev) {
       if (ev.id <= lastId) return;
       lastId = ev.id;
+      var evs = list.querySelectorAll("li.ev");
+      var prev = evs.length ? evs[evs.length - 1].querySelector("b") : null;
+      if (!prev || prev.textContent !== (ev.step || "")) {
+        var h = document.createElement("li"); h.className = "ev-step"; h.textContent = ev.step || "";
+        list.appendChild(h);
+      }
       var li = document.createElement("li");
       li.className = "ev ev-" + (ev.level || "info");
       var t = document.createElement("time"); t.textContent = (ev.ts || "").slice(11, 19);
@@ -208,4 +214,148 @@
     };
     setTimeout(tick, 3000);
   }
+})();
+
+// 改动对比里逐行写意见（仿 Claude Code 的 diff 行内评论）：点行号旁的 +，写好后攒在下面的表单里一起提交。
+// 没提交的草稿存在本机浏览器里（按任务号），刷新不丢。
+(function () {
+  var form = document.querySelector("[data-lc-form]");
+  var taskId = form ? form.getAttribute("data-task-id") : null;
+  var KEY = "booksmith-lc-" + (taskId || "");
+  if (!form) {
+    // 任务已经不能再写意见（已打回/已合并），清掉可能残留的草稿
+    var m = location.pathname.match(/\/tasks\/(\d+)$/);
+    if (m) { try { localStorage.removeItem("booksmith-lc-" + m[1]); } catch (e) {} }
+    return;
+  }
+  var input = form.querySelector("[data-lc-input]");
+  var tray = form.querySelector("[data-lc-tray]");
+  var listEl = form.querySelector("[data-lc-list]");
+  var countEl = form.querySelector("[data-lc-count]");
+  var items = [];
+  try { items = JSON.parse(localStorage.getItem(KEY) || "[]") || []; } catch (e) { items = []; }
+
+  function keyOf(c) { return c.file + "|" + c.side + "|" + c.line; }
+  function save() {
+    try { localStorage.setItem(KEY, JSON.stringify(items)); } catch (e) {}
+    input.value = items.length ? JSON.stringify(items) : "";
+    countEl.textContent = items.length;
+    tray.hidden = !items.length;
+    listEl.innerHTML = "";
+    items.forEach(function (c) {
+      var li = document.createElement("li");
+      var where = document.createElement("span"); where.className = "mono";
+      where.textContent = c.file + (c.side === "old" ? " 删掉的原第 " : " 第 ") + c.line + " 行：";
+      var t = document.createElement("span"); t.textContent = c.comment;
+      li.appendChild(where); li.appendChild(t);
+      li.addEventListener("click", function () { var row = rowOf(c); if (row) { openFile(row); row.scrollIntoView({ block: "center" }); } });
+      li.style.cursor = "pointer";
+      listEl.appendChild(li);
+    });
+  }
+  function rowOf(c) {
+    var files = document.querySelectorAll("details.diff-file");
+    for (var i = 0; i < files.length; i++) {
+      if (files[i].getAttribute("data-path") !== c.file) continue;
+      var r = files[i].querySelector('tr[data-side="' + c.side + '"][data-line="' + c.line + '"]');
+      if (r) return r;
+    }
+    return null;
+  }
+  function openFile(row) { var d = row.closest("details"); if (d) d.open = true; }
+  function quoteOf(row) {
+    var code = row.querySelector("td.code");
+    return code ? code.textContent.replace(/^[+\- ]/, "").trim().slice(0, 200) : "";
+  }
+  function infoOf(row) {
+    return { file: row.closest("details").getAttribute("data-path"), side: row.getAttribute("data-side"),
+             line: parseInt(row.getAttribute("data-line"), 10) };
+  }
+  function removeAfter(row) {
+    var n = row.nextElementSibling;
+    if (n && n.classList.contains("lc-row")) n.remove();
+  }
+  function cell(row) {
+    var tr = document.createElement("tr"); tr.className = "lc-row";
+    var td = document.createElement("td"); td.colSpan = 3; tr.appendChild(td);
+    row.parentNode.insertBefore(tr, row.nextSibling);
+    return td;
+  }
+  function showSaved(row, c) {
+    removeAfter(row);
+    var td = cell(row);
+    var box = document.createElement("div"); box.className = "lc-saved";
+    var badge = document.createElement("span"); badge.className = "lc-badge"; badge.textContent = "意见";
+    var text = document.createElement("span"); text.className = "lc-text"; text.textContent = c.comment;
+    var edit = document.createElement("button"); edit.type = "button"; edit.className = "lc-link"; edit.textContent = "改";
+    var del = document.createElement("button"); del.type = "button"; del.className = "lc-link"; del.textContent = "删";
+    edit.addEventListener("click", function () { showEditor(row, c.comment); });
+    del.addEventListener("click", function () {
+      items = items.filter(function (x) { return keyOf(x) !== keyOf(c); });
+      removeAfter(row); save();
+    });
+    box.appendChild(badge); box.appendChild(text); box.appendChild(edit); box.appendChild(del);
+    td.appendChild(box);
+  }
+  function showEditor(row, initial) {
+    removeAfter(row);
+    var info = infoOf(row);
+    var td = cell(row);
+    var box = document.createElement("div"); box.className = "lc-box";
+    var ta = document.createElement("textarea");
+    ta.placeholder = "这一行哪里不对、希望怎么改（Ctrl+Enter 添加）";
+    ta.maxLength = 4000;
+    ta.value = initial || "";
+    var btns = document.createElement("div"); btns.className = "lc-btns";
+    var ok = document.createElement("button"); ok.type = "button"; ok.className = "btn btn-primary"; ok.textContent = "添加意见";
+    var cancel = document.createElement("button"); cancel.type = "button"; cancel.className = "btn"; cancel.textContent = "取消";
+    var hint = document.createElement("span"); hint.className = "small muted";
+    hint.textContent = (info.side === "old" ? "写在被删掉的原第 " : "写在第 ") + info.line + " 行";
+    btns.appendChild(ok); btns.appendChild(cancel); btns.appendChild(hint);
+    box.appendChild(ta); box.appendChild(btns); td.appendChild(box);
+    var existing = items.filter(function (x) { return keyOf(x) === keyOf(info); })[0];
+    var commit = function () {
+      var text = ta.value.trim();
+      if (!text) { ta.focus(); return; }
+      var c = { file: info.file, side: info.side, line: info.line, quote: quoteOf(row), comment: text };
+      items = items.filter(function (x) { return keyOf(x) !== keyOf(c); });
+      items.push(c);
+      save(); showSaved(row, c);
+    };
+    ok.addEventListener("click", commit);
+    cancel.addEventListener("click", function () { if (existing) showSaved(row, existing); else removeAfter(row); });
+    ta.addEventListener("keydown", function (e) {
+      if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); commit(); }
+      if (e.key === "Escape") { e.preventDefault(); cancel.click(); }
+    });
+    ta.focus();
+  }
+
+  document.addEventListener("click", function (e) {
+    var b = e.target.closest ? e.target.closest(".lc-add") : null;
+    if (!b) return;
+    e.preventDefault();
+    var row = b.closest("tr");
+    var info = infoOf(row);
+    var ex = items.filter(function (x) { return keyOf(x) === keyOf(info); })[0];
+    showEditor(row, ex ? ex.comment : "");
+  });
+
+  // 恢复草稿
+  items = items.filter(function (c) { var r = rowOf(c); if (r) showSaved(r, c); return !!r; });
+  save();
+
+  var fb = form.querySelector("textarea[name=feedback]");
+  if (fb) fb.addEventListener("keydown", function (e) {
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); form.requestSubmit ? form.requestSubmit() : form.submit(); }
+  });
+  form.addEventListener("submit", function (e) {
+    if (!items.length && !(fb && fb.value.trim())) {
+      e.preventDefault();
+      alert("先写意见：在上面的改动里逐行写，或者在这里写总体意见。");
+      e.stopImmediatePropagation();
+      return;
+    }
+    try { localStorage.removeItem(KEY); } catch (err) {}
+  }, true);
 })();

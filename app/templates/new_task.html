@@ -9,6 +9,26 @@
   </div>
 </div>
 {{ form_error(error) }}
+{% if dup_tasks %}
+<section class="card dup-box" role="status">
+  <h2>这一章已有这些任务</h2>
+  <ul class="dup-list">
+    {% for t in dup_tasks %}
+    <li>
+      <a href="{{ base }}/tasks/{{ t.id }}">#{{ t.id }} {{ t.title }}</a>
+      <span class="muted small">{{ t.username }} · {{ STATUS_LABELS[t.status] }} · {{ t.created_at|ts }}</span>
+      <span class="small">
+        {%- if t.status == 'failed' -%}失败了，但写好的内容还在：打开它点「继续修改」，写几句意见就能接着改，不用从头来。
+        {%- elif t.status == 'awaiting_review' -%}等待审核：不满意就在那里打回，写上意见让它接着改。
+        {%- elif t.status == 'awaiting_outline' -%}大纲等确认：可以在那里改大纲再确认。
+        {%- else -%}正在{{ STATUS_LABELS[t.status] }}，等它做完再看。{%- endif -%}
+      </span>
+    </li>
+    {% endfor %}
+  </ul>
+  <p class="small muted">确实要另起一个新任务（比如写同一章的另一节），勾选下面的「我确认不是重复提交」再提交。附件需要重新选择。</p>
+</section>
+{% endif %}
 {% if model_missing %}<div class="flash flash-warn" role="status">你还没有配置自己的模型，提交前先去 <a href="{{ base }}/me/model">我的模型</a> 填 API Key 或登录账号。</div>{% endif %}
 {% if my_chapters is not none %}
 <div class="flash {{ 'flash-warn' if not my_chapters else 'flash-info' }}" role="status">
@@ -76,6 +96,9 @@
     <input name="attachments" type="file" multiple accept=".pdf,.pptx,.potx,.ppt,.docx,.doc,.png,.jpg,.jpeg,.txt,.md,.tex,.zip" data-max-bytes="52428800">
   </label>
 
+  {% if dup_tasks %}
+  <label class="check-line"><input type="checkbox" name="confirm_dup" value="1"> 我确认不是重复提交，要另起一个新任务</label>
+  {% endif %}
   <div class="form-actions">
     <a class="btn" href="{{ base }}/tasks">取消</a>
     <button type="submit" class="btn btn-primary">提交任务</button>

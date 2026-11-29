@@ -295,6 +295,17 @@ class DB:
         with self.conn() as c:
             return [task_to_dict(r) for r in c.execute(sql, args).fetchall()]
 
+    def open_tasks_for_chapter(self, kind: str, chapter: int, user_id: int) -> list[dict]:
+        """同一章、同一类的任务里还"没结束"的：别人或自己正在排队/运行/等确认/等审核的，
+        以及自己失败了但还没续做的（可以在那里点"继续修改"）。用来在重复提交时提醒。"""
+        sql = ("SELECT t.*, u.username AS username FROM tasks t LEFT JOIN users u ON u.id=t.user_id "
+               "WHERE t.kind=? AND (t.status IN ('queued','running','awaiting_outline','awaiting_review') "
+               "OR (t.status='failed' AND t.user_id=? "
+               "AND NOT EXISTS (SELECT 1 FROM tasks c WHERE c.parent_id=t.id))) ORDER BY t.id DESC LIMIT 200")
+        with self.conn() as c:
+            rows = [task_to_dict(r) for r in c.execute(sql, (kind, user_id)).fetchall()]
+        return [r for r in rows if r["params"].get("chapter") == chapter]
+
     def child_tasks(self, task_id: int) -> list[dict]:
         with self.conn() as c:
             rows = c.execute("SELECT * FROM tasks WHERE parent_id=? ORDER BY id", (task_id,)).fetchall()

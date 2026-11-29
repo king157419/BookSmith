@@ -230,3 +230,38 @@ def test_runner_free_model_needs_no_key(tmp_path, monkeypatch):
 
     monkeypatch.setattr(runner, "_run_once", call)
     assert runner.run("hi", title="t").ok
+
+
+def test_free_model_fails_over_when_silent(tmp_path, monkeypatch):
+    from app.pipelines.real import opencode_runner as R
+    monkeypatch.setenv("BOOKSMITH_OPENCODE_HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("BOOKSMITH_OPENCODE_CONFIG", raising=False)
+    monkeypatch.delenv("BOOKSMITH_FREE_MODELS", raising=False)
+    monkeypatch.setattr(R.time, "sleep", lambda s: None)
+    R._FREE_PREF.update(model=None, until=0.0)
+    logs = []
+    ctx = Ctx(task={}, workdir=tmp_path, out_dir=tmp_path, log=lambda st, m: logs.append(m), cancelled=lambda: False,
+              model=model_creds.free_cred("opencode/deepseek-v4.1-flash-free"))
+    runner = OpenCodeRunner(ctx)
+    tried = []
+
+    def call(prompt, title, files, step, env):
+        tried.append(json.loads(env["OPENCODE_CONFIG_CONTENT"])["model"])
+        if len(tried) < 3:                       # 前两个免费模型都不响应
+            return RunResult(ok=False, no_response=True, error="180s 内模型没有任何响应")
+        return RunResult(ok=True, steps=3)
+
+    monkeypatch.setattr(runner, "_run_once", call)
+    r = runner.run("hi", title="t", retries=0)   # 换模型不占重试次数
+    assert r.ok and tried == ["opencode/deepseek-v4.1-flash-free", "opencode/glm-5.3-flash-free",
+                              "opencode/nemotron-3.5-lightning-free"]
+    assert any("换成 glm-5.3-flash-free" in m for m in logs)
+    # 30 分钟内的新任务直接从能用的模型开始
+    assert OpenCodeRunner(ctx).model == "opencode/nemotron-3.5-lightning-free"
+    R._FREE_PREF.update(model=None, until=0.0)
+    # 全部不响应：给出明确提示并失败
+    runner2 = OpenCodeRunner(ctx)
+    monkeypatch.setattr(runner2, "_run_once",
+                        lambda *a: RunResult(ok=False, no_response=True, error="没有响应"))
+    assert not runner2.run("hi", title="t", retries=0).ok
+    assert any("所有免费模型都没有响应" in m for m in logs)

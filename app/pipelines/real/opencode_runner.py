@@ -65,8 +65,27 @@ class RunResult:
     returncode: int | None = None
     seconds: float = 0.0
     attempts: int = 1
+    no_response: bool = False            # 从启动到结束一个事件都没收到（模型服务没响应）
     events_path: Path | None = None
     edited_files: list[str] = field(default_factory=list)
+
+
+# OpenCode 自带的免费模型：限时免费，服务时好时坏。成员默认用第一个，没响应就按顺序换下一个
+DEFAULT_FREE_MODELS = ("opencode/deepseek-v4.1-flash-free", "opencode/glm-5.3-flash-free",
+                       "opencode/nemotron-3.5-lightning-free", "opencode/mimo-v2.6-flash-free")
+# 最近一次能用的免费模型：30 分钟内的新任务直接从它开始，不再先等坏掉的那个
+_FREE_PREF: dict = {"model": None, "until": 0.0}
+
+
+def free_models(first: str) -> list[str]:
+    env = os.environ.get("BOOKSMITH_FREE_MODELS", "").strip()
+    pool = [m.strip() for m in env.split(",") if m.strip()] if env else list(DEFAULT_FREE_MODELS)
+    order = [first] + [m for m in pool if m != first]
+    pref = _FREE_PREF["model"]
+    if pref and time.time() < _FREE_PREF["until"] and pref in order:
+        order.remove(pref)
+        order.insert(0, pref)
+    return order
 
 
 class OpenCodeRunner:
@@ -82,8 +101,11 @@ class OpenCodeRunner:
         self.cred = getattr(ctx, "model", None) or None
         self.save_cred = getattr(ctx, "save_model", None)
         self.oauth = self.cred if self.cred and self.cred.get("mode") in ("copilot", "chatgpt") else None
+        self.free_queue: list[str] = []
+        if self.cred and self.cred.get("mode") == "free" and not model:
+            self.free_queue = free_models(self.cred["model"])
         if self.cred:
-            selected = model or self.cred["model"]
+            selected = model or (self.free_queue[0] if self.free_queue else self.cred["model"])
             self.base_url = self.cred.get("base_url", "") if self.cred.get("mode") == "key" else ""
             self.api_key = self.cred.get("api_key", "") if self.cred.get("mode") == "key" else ""
             for v in (self.api_key, *((self.oauth or {}).get("auth") or {}).values()):
@@ -115,6 +137,8 @@ class OpenCodeRunner:
         self.home = env_path("BOOKSMITH_OPENCODE_HOME", data_dir() / "opencode").resolve()
         self.timeout = timeout or int_env("BOOKSMITH_AGENT_TIMEOUT", 1800)
         self.idle_timeout = idle_timeout or int_env("BOOKSMITH_AGENT_IDLE_TIMEOUT", 600)
+        # 启动后多久一个事件都没有就算"模型没响应"（正常情况几秒到几十秒就有第一个事件）
+        self.first_event_timeout = int_env("BOOKSMITH_AGENT_FIRST_EVENT_TIMEOUT", 180)
         self.web_search = web_search
         self.web_limit = web_limit or int_env("BOOKSMITH_WEBSEARCH_LIMIT", 25)
         perm = dict(permission or {})          # 追加的权限规则（OPENCODE_PERMISSION，覆盖配置里的同名项）
@@ -356,6 +380,7 @@ class OpenCodeRunner:
         tokens = {"input": 0, "output": 0, "reasoning": 0, "cache_read": 0, "cache_write": 0}
         self._edited: set[str] = set()
         last_event = [time.time()]
+        got_event = [False]
         finish_reason = [None]
         cur_texts: dict[str, str] = {}
         errors: list[str] = []
@@ -378,6 +403,7 @@ class OpenCodeRunner:
             with ev_path.open("w", encoding="utf-8") as evf:
                 for raw in proc.stdout:
                     last_event[0] = time.time()
+                    got_event[0] = True
                     line = raw.decode("utf-8", errors="replace").strip()
                     if not line:
                         continue
@@ -444,6 +470,10 @@ class OpenCodeRunner:
                     killed = f"超时（>{self.timeout}s）"
                     _kill_tree(proc)
                     break
+                if not got_event[0] and now - t0 > min(self.first_event_timeout, self.idle_timeout):
+                    killed = f"{int(now - t0)}s 内模型没有任何响应"
+                    _kill_tree(proc)
+                    break
                 if now - last_event[0] > self.idle_timeout:
                     killed = f"{self.idle_timeout}s 没有任何进展"
                     _kill_tree(proc)
@@ -459,6 +489,7 @@ class OpenCodeRunner:
         res.seconds = time.time() - t0
         res.tokens = tokens
         res.edited_files = sorted(self._edited)
+        res.no_response = not got_event[0]
         if killed:
             res.error = killed
         elif errors:
@@ -501,7 +532,28 @@ class OpenCodeRunner:
             self.ctx.log(step, f"会话结束：{'成功' if r.ok else '失败'}，{r.steps} 步、{r.tool_calls} 次工具调用，"
                                f"用时 {int(r.seconds)}s，词元 入{tk.get('input', 0):,}/缓存{tk.get('cache_read', 0):,}"
                                f"/出{tk.get('output', 0):,}" + ("" if r.ok else f"；原因：{truncate(r.error or '', 200)}"))
+            if r.ok and self.free_queue:
+                _FREE_PREF.update(model=self.model, until=time.time() + 1800)
+            if not r.ok and r.no_response and self._next_free_model(step):
+                attempt -= 1          # 换模型不算一次重试
+                last = None
+                continue
             if r.ok or attempt > retries:
                 return r
             last = r
             time.sleep(min(10 * attempt, 30))
+
+    def _next_free_model(self, step: str) -> bool:
+        """免费模型没响应：换列表里的下一个。没有可换的返回 False。"""
+        if not self.free_queue or self.model not in self.free_queue:
+            return False
+        i = self.free_queue.index(self.model)
+        if i + 1 >= len(self.free_queue):
+            self.ctx.log(step, "所有免费模型都没有响应。可以稍后重试，或在「我的模型」里配一个自己的模型。")
+            return False
+        old, self.model = self.model, self.free_queue[i + 1]
+        self.provider, _, self.model_id = self.model.partition("/")
+        if _FREE_PREF["model"] == old:
+            _FREE_PREF.update(model=None, until=0.0)
+        self.ctx.log(step, f"免费模型 {old.partition('/')[2]} 没有响应，换成 {self.model_id} 继续")
+        return True

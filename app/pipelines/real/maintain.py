@@ -9,7 +9,7 @@ from __future__ import annotations
 from ..base import Ctx, Result
 from .checks import run_checks
 from .common import check_cancel, commit_all, copy_artifact, task_params
-from .flow import (affected_chapters, agent, build_and_fix, chapter_previews, compose_summary, fix_checks, result, start_job,
+from .flow import (affected_chapters, warn_line, agent, build_and_fix, chapter_previews, compose_summary, fix_checks, result, start_job,
                    task_header)
 
 SKILLS = ["booksmith-book", "booksmith-maintain"]
@@ -74,13 +74,14 @@ class MaintainPipeline:
                 compile_ok = all(b.rc == 0 for b in ch_results)
             rep = run_checks(ctx.workdir, allow_shrink=bool(params.get("allow_shrink")),
                              build_logs=[b.output for b in ch_results], allowed_chapters=ctx.allowed_chapters)
-        ctx.log("自检", "通过" if rep.ok else "未通过：" + "；".join(rep.problems())[:300])
+        ctx.log("自检", "通过" if rep.ok else ("未通过：" if rep.blocking else "有提醒（不影响交审核）：") +
+                "；".join(rep.problems())[:300])
 
         arts = []
 
         # 全书编译（参数 full_build=false 可跳过；章节编译没过就不浪费时间）
         full_ok = None
-        if compile_ok and rep.ok and params.get("full_build", True) not in (False, "false", "0", 0):
+        if compile_ok and not rep.blocking and params.get("full_build", True) not in (False, "false", "0", 0):
             fb = build_and_fix(job, [{}], fix_prompt_head=fix_head, title=f"维护#{tid}", max_rounds=1)
             full_ok = fb[-1].rc == 0
             if fb[-1].usable:
@@ -90,15 +91,16 @@ class MaintainPipeline:
         arts = chapter_previews(job, ch_results, full_built=bool(full_ok)) + arts
         commit_all(ctx.workdir, f"agent: 维护 #{tid} 编译修复（流水线补提交）")
 
-        ok = compile_ok and rep.ok and full_ok is not False
+        ok = compile_ok and not rep.blocking and full_ok is not False
         if ok:
-            status_line = "✅ 改稿完成：受影响章节编译通过，程序自检通过" + ("，全书编译通过。" if full_ok else "。")
+            status_line = "✅ 改稿完成：受影响章节编译通过" + ("，程序自检通过" if rep.ok else "") + \
+                          ("，全书编译通过。" if full_ok else "。") + warn_line(rep)
         else:
             why = []
             if not compile_ok:
                 why.append("章节编译修复 3 次后仍失败")
-            if not rep.ok:
-                why.append("程序自检未通过")
+            if rep.blocking:
+                why.append("改动了不允许改的文件")
             if full_ok is False:
                 why.append("全书编译未通过")
             status_line = ("❌ 需要人工处理：" + "、".join(why) +

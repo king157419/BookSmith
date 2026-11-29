@@ -184,11 +184,16 @@ def build_and_fix(job: Job, targets: list[dict], *, fix_prompt_head: str, title:
     return results
 
 
+def warn_line(rep: CheckReport) -> str:
+    """自检有提醒但不挡交审核时，给状态行加一句。"""
+    w = rep.warnings()
+    return ("\n\n⚠ 自检提醒（不影响交审核，请审核时留意）：" + "；".join(w)) if w else ""
+
+
 def fix_checks(job: Job, rep: CheckReport, *, fix_prompt_head: str, title: str) -> None:
     prompt = (f"{fix_prompt_head}\n\n## 自检发现的问题\n" + "\n".join(f"- {p}" for p in rep.problems()) +
-              "\n\n逐条处理：\n- 内容异常减少：如果不是需求明确要求删除的，把误删的内容恢复（用 `git diff "
-              f"{_base_name()}...HEAD` 找到被删的行）；如果确实是需求要求删除，保持不动，并在最后的说明里写清理由。\n"
-              "- 找不到的引用：改成全书中存在的标签/文献键（用 grep 查），或补上对应的 \\label / \\bibitem（只补你能确认的真实文献）。\n"
+              "\n\n逐条处理：\n"
+              "- 找不到的引用（被删掉的标签别处还在引用时，改引用处，或把标签挂到新内容里意思相同的位置）：改成全书中存在的标签/文献键（用 grep 查），或补上对应的 \\label / \\bibitem（只补你能确认的真实文献）。\n"
               "- 改了不允许改的文件：用 `git diff` 看清楚，恢复成原样（可以用 edit 工具改回）。\n"
               "改完 git add 改过的文件并 git commit。最后用三五行中文说明处理结果。")
     agent(job, prompt, title=f"{title} 修复自检", step="修复自检")

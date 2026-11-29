@@ -3,8 +3,9 @@
 - 数量对比按"单元"（每一章、front、exercises、slides）统计：章节数（\\chapter/\\section/\\subsection）、
   中文字符数、公式数、图数、表数、\\label 数、例题数。改动前 = 分支与 master 的 merge-base（git show 读），
   改动后 = worktree 当前文件。只统计被改动过的单元。
-- "异常减少"：结构数量（节、图、表、公式、标签、例题）任一减少，或中文字数减少超过 5% 且超过 300 字。
-  任务参数 allow_shrink=true 时只警告不失败（需求本身就是删内容时用）。
+- "内容减少"：结构数量（节、图、表、公式、标签、例题）任一减少，或中文字数减少超过 5% 且超过 300 字。
+  只作提示，不算问题：新书各章初稿是从旧书搬来的，改写时删掉重复、跑题的内容是正常的，由审核人看。
+- 只有"改了不该改的文件"会让任务失败（blocking）；坏引用会交给智能体修一次，修不好也照样交审核，只在说明里提醒。
 - 引用：在改动过的 .tex 里找 \\ref/\\eqref/\\autoref/\\cref/\\pageref 和 \\cite，对照全书（worktree）
   的 \\label 和 \\bibitem；找不到的就是坏引用（单章编译时跨章引用显示 ?? 是正常的，这里不受影响）。
   另读编译日志里的 undefined 警告，同样按"全书是否存在"过滤。
@@ -126,7 +127,7 @@ def unit_stats(workdir: Path, units: set[str], rev: str | None) -> dict[str, dic
 # ---------------------------------------------------------------- 引用
 def all_labels_and_keys(workdir: Path) -> tuple[set[str], set[str]]:
     labels, keys = set(), set()
-    for d in ("chapters", "ch4", "front", "tex"):
+    for d in ("chapters", "ch4", "front", "appendix", "tex"):
         root = workdir / d
         if not root.is_dir():
             continue
@@ -165,7 +166,7 @@ class CheckReport:
     changed: list[tuple[str, str]] = field(default_factory=list)
     before: dict = field(default_factory=dict)
     after: dict = field(default_factory=dict)
-    shrink: list[str] = field(default_factory=list)       # 异常减少的描述
+    shrink: list[str] = field(default_factory=list)       # 内容减少的描述（只作提示）
     bad_refs: list[str] = field(default_factory=list)
     bad_cites: list[str] = field(default_factory=list)
     forbidden: list[str] = field(default_factory=list)    # 改了不该改的文件
@@ -174,11 +175,20 @@ class CheckReport:
 
     @property
     def ok(self) -> bool:
-        return not (self.shrink or self.bad_refs or self.bad_cites or self.forbidden)
+        """没有需要智能体修的问题（内容减少不算问题）。"""
+        return not (self.bad_refs or self.bad_cites or self.forbidden)
+
+    @property
+    def blocking(self) -> bool:
+        """改了不该改的文件：这种结果不能交审核。"""
+        return bool(self.forbidden)
+
+    def warnings(self) -> list[str]:
+        """不挡交审核、但要提醒审核人的问题。"""
+        return [p for p in self.problems() if not p.startswith("改动了不允许改的文件")]
 
     def problems(self) -> list[str]:
         out = []
-        out += [f"内容异常减少：{s}" for s in self.shrink]
         if self.bad_refs:
             out.append("找不到标签的引用：" + "、".join(sorted(self.bad_refs)[:20]))
         if self.bad_cites:
@@ -189,7 +199,8 @@ class CheckReport:
     def markdown(self) -> str:
         lines = ["| 检查 | 结果 |", "|---|---|"]
         lines.append(f"| 改动文件 | {len(self.changed)} 个 |")
-        lines.append("| 内容数量 | " + ("无异常减少" if not self.shrink else "⚠ " + "；".join(self.shrink)) + " |")
+        lines.append("| 内容数量 | " + ("没有减少" if not self.shrink else
+                                      "有减少（只作提示，改写旧书初稿时删减是正常的）：" + "；".join(self.shrink)) + " |")
         ref_problems = [p for p in self.problems() if p.startswith(("找不到标签", "找不到文献"))]
         lines.append("| 引用可解析 | " + ("改动文件中的 \\ref / \\cite 均能在全书找到" if not ref_problems
                                         else "⚠ " + "；".join(ref_problems)) + " |")
@@ -240,9 +251,6 @@ def run_checks(workdir: Path, *, allow_shrink: bool = False, build_logs: list[st
             bc, ac = b.get("cjk", 0), a.get("cjk", 0)
             if bc and bc - ac > max(300, bc * 0.05):
                 rep.shrink.append(f"{u} 的中文字数 {bc} → {ac}（减少 {bc - ac}）")
-    if allow_shrink and rep.shrink:
-        rep.notes.append("任务允许删减内容（allow_shrink），以下减少只作提示：" + "；".join(rep.shrink))
-        rep.shrink = []
 
     # 不该动的文件
     for st, p in rep.changed:

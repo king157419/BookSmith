@@ -142,3 +142,31 @@ def test_review_box_shows_touched_chapters(admin_client: Client):
         encoding="utf-8")
     page = c.get(f"/tasks/{tid}").text
     assert "这次改动涉及" in page and "第 2 章（admin）" in page and "不是提交人负责的章" in page
+
+
+def test_shrink_is_only_a_hint(tmp_path):
+    """改写旧书初稿时内容变少是正常的：只提示，不算问题；坏引用只提醒；改了不该改的文件才挡审核。"""
+    repo = tmp_path / "book"
+    (repo / "chapters/ch1").mkdir(parents=True)
+    (repo / "chapters/ch1/a.tex").write_text(
+        "\n".join([r"\section{一}\label{c1:a}", r"\section{二}", r"\begin{equation}x\end{equation}", ""]),
+        encoding="utf-8")
+    (repo / "refs.bib").write_text("", encoding="utf-8")
+    _git(repo, "init", "-q", "-b", "master")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "init")
+    _git(repo, "checkout", "-qb", "agent/1-x")
+    (repo / "chapters/ch1/a.tex").write_text(r"\section{新写的一节}" "\n", encoding="utf-8")
+    _git(repo, "commit", "-qam", "rewrite")
+    rep = run_checks(repo, base="master")
+    assert rep.shrink and rep.ok and not rep.blocking and rep.problems() == []
+    assert "有减少（只作提示" in rep.markdown()
+
+    (repo / "chapters/ch1/a.tex").write_text(r"\section{新写的一节}见\ref{c1:gone}" "\n", encoding="utf-8")
+    (repo / "tools").mkdir()
+    (repo / "tools/x.sh").write_text("echo\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "bad ref")
+    rep = run_checks(repo, base="master")
+    assert not rep.ok and rep.blocking
+    assert rep.warnings() == ["找不到标签的引用：c1:gone"]

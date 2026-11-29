@@ -14,7 +14,7 @@ from pathlib import Path
 from ..base import Ctx, Result
 from .checks import changed_files, run_checks
 from .common import check_cancel, commit_all, copy_artifact, git, task_chapter, task_params
-from .flow import (affected_chapters, agent, build_and_fix, chapter_previews, compose_summary, fix_checks, result, start_job,
+from .flow import (affected_chapters, warn_line, agent, build_and_fix, chapter_previews, compose_summary, fix_checks, result, start_job,
                    task_header)
 
 SKILLS = ["booksmith-book", "booksmith-newchapter"]
@@ -129,7 +129,7 @@ class NewChapterPipeline:
 
         arts = []
         full_ok = None
-        if compile_ok and rep.ok and params.get("full_build", True) not in (False, "false", "0", 0):
+        if compile_ok and not rep.blocking and params.get("full_build", True) not in (False, "false", "0", 0):
             fb = build_and_fix(job, [{}], fix_prompt_head=fix_head, title=f"出新#{tid}", max_rounds=1)
             full_ok = fb[-1].rc == 0
             if fb[-1].usable:
@@ -137,12 +137,12 @@ class NewChapterPipeline:
         arts = chapter_previews(job, ch_results, full_built=bool(full_ok)) + arts
         commit_all(ctx.workdir, f"agent: 出新 #{tid} 编译修复（流水线补提交）")
 
-        ok = compile_ok and rep.ok and full_ok is not False
+        ok = compile_ok and not rep.blocking and full_ok is not False
         if ok:
-            status_line = "✅ 新内容已写好：章节编译通过，程序自检通过" + ("，全书编译通过。" if full_ok else "。") + \
-                          "新画的图未经目视检查，请重点看 PDF 里的图。"
+            status_line = "✅ 新内容已写好：章节编译通过" + ("，程序自检通过" if rep.ok else "") + \
+                          ("，全书编译通过。" if full_ok else "。") + "新画的图未经目视检查，请重点看 PDF 里的图。" + warn_line(rep)
         else:
-            why = [w for w, bad in (("章节编译修复 3 次后仍失败", not compile_ok), ("程序自检未通过", not rep.ok),
+            why = [w for w, bad in (("章节编译修复 3 次后仍失败", not compile_ok), ("改动了不允许改的文件", rep.blocking),
                                     ("全书编译未通过", full_ok is False)) if bad]
             status_line = "❌ 需要人工处理：" + "、".join(why) + f"。改动保留在分支 `{ctx.task.get('branch')}` 上。"
         summary = compose_summary(job, title=f"出新 #{tid}：{ctx.task.get('title') or ''}",

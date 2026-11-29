@@ -53,7 +53,7 @@ sh tools/build_linux.sh --chapter N     # 每个受影响的章都编一遍
 
 按 `booksmith-book` 第十一节的清单逐条过一遍。再补两项维护特有的：
 - `git diff` 逐块读一遍：每一块改动都能对应到需求里的某一句话；没有误伤（多删一个 `}`、吞掉空行、被 sed 误替换到引用的论文标题里）。
-- 改前后做数量对比（`git diff` 中带 `\section`、`\begin{figure}`、`\begin{example}`、`\begin{equation}`、`\item` 的增删行）：数量异常减少必须有解释。
+- 改前后做数量对比（`git diff` 中带 `\section`、`\begin{figure}`、`\begin{example}`、`\begin{equation}`、`\item` 的增删行）：内容变少本身不算错（改写旧书初稿时常见），但每处删减都要能对应到需求，并在最终说明里写清删了什么。
 
 ### 6. 提交
 

@@ -534,7 +534,8 @@ class OpenCodeRunner:
                                f"/出{tk.get('output', 0):,}" + ("" if r.ok else f"；原因：{truncate(r.error or '', 200)}"))
             if r.ok and self.free_queue:
                 _FREE_PREF.update(model=self.model, until=time.time() + 1800)
-            if not r.ok and r.no_response and self._next_free_model(step):
+            # 模型一步都没走（没响应，或一开口就报服务器错误）：这个免费模型现在不可用，换下一个
+            if not r.ok and (r.no_response or r.steps == 0) and self._next_free_model(step):
                 attempt -= 1          # 换模型不算一次重试
                 last = None
                 continue
@@ -555,5 +556,5 @@ class OpenCodeRunner:
         self.provider, _, self.model_id = self.model.partition("/")
         if _FREE_PREF["model"] == old:
             _FREE_PREF.update(model=None, until=0.0)
-        self.ctx.log(step, f"免费模型 {old.partition('/')[2]} 没有响应，换成 {self.model_id} 继续")
+        self.ctx.log(step, f"免费模型 {old.partition('/')[2]} 现在不可用（没响应或报错），换成 {self.model_id} 继续")
         return True

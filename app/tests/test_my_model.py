@@ -247,8 +247,10 @@ def test_free_model_fails_over_when_silent(tmp_path, monkeypatch):
 
     def call(prompt, title, files, step, env):
         tried.append(json.loads(env["OPENCODE_CONFIG_CONTENT"])["model"])
-        if len(tried) < 3:                       # 前两个免费模型都不响应
+        if len(tried) == 1:                      # 第一个不响应
             return RunResult(ok=False, no_response=True, error="180s 内模型没有任何响应")
+        if len(tried) == 2:                      # 第二个一开口就报服务器错误
+            return RunResult(ok=False, steps=0, error="Unexpected server error")
         return RunResult(ok=True, steps=3)
 
     monkeypatch.setattr(runner, "_run_once", call)

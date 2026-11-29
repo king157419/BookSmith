@@ -139,6 +139,10 @@
     {% if task.status == 'awaiting_review' and (can_review or can_reject) %}
     <section class="card review-box" id="review">
       <h2>审核</h2>
+      {% if touched %}
+      <p class="small">这次改动涉及：{% for c in touched %}<span class="{{ 'chip-warn' if c.foreign }}">第 {{ c.num }} 章{% if c.username %}（{{ c.username }}）{% endif %}</span>{{ '、' if not loop.last }}{% endfor %}</p>
+      {% if touched|selectattr('foreign')|list %}<div class="flash flash-warn" role="status">改到了不是提交人负责的章，合并前请先和那一章的负责人确认。</div>{% endif %}
+      {% endif %}
       {% if can_review %}
       <form method="post" action="{{ base }}/tasks/{{ task.id }}/approve" class="inline" data-confirm="确认通过并把分支 {{ task.branch }} 合并进 master？">
         {{ csrf_field() }}

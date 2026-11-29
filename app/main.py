@@ -26,7 +26,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.datastructures import FormData, UploadFile
 
-from . import auth, model_creds, pipelines
+from . import auth, chapters, model_creds, pipelines
 from .bookrepo import BookRepo, RepoError
 from .config import Settings, load_dotenv
 from .db import ACTIVE_STATUSES, DB, KINDS, TZ, parse_ts
@@ -238,6 +238,33 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return False
         u = db.get_user(user_id)
         return bool(u) and u["role"] != "admin" and creds.get(user_id) is None
+
+    def chapter_ctx(user: dict) -> dict:
+        allowed = chapters.allowed_for(db, user)
+        if allowed is None:
+            return {"my_chapters": None}
+        rows = {r["num"]: r for r in db.list_chapters()}
+        return {"my_chapters": [rows[n] for n in allowed if n in rows]}
+
+    def touched_chapters(parsed, owner_id: int) -> list[dict]:
+        """diff 涉及的章，以及每章的负责人；标出不是提交人负责的章。"""
+        nums: set[int] = set()
+        for f in parsed.files:
+            for path in (f.old, f.new):
+                n = chapters.chapter_of_path(path) if path and path != "/dev/null" else None
+                if n is not None:
+                    nums.add(n)
+        if not nums:
+            return []
+        plan = {r["num"]: r for r in db.list_chapters()}
+        owner = db.get_user(owner_id)
+        allowed = chapters.allowed_for(db, owner)
+        out = []
+        for n in sorted(nums):
+            r = plan.get(n) or {}
+            out.append({"num": n, "title": r.get("title", ""), "username": r.get("username") or "",
+                        "foreign": allowed is not None and n not in allowed})
+        return out
 
     NEED_MODEL = "请先在「我的模型」里填自己的 API Key，或登录 GitHub Copilot / ChatGPT 账号。"
 
@@ -484,6 +511,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return render(request, "new_task.html", {
             "form": form, "used_today": used, "quota": user["daily_quota"],
             "max_upload": _filesize(settings.max_upload_bytes), "model_missing": model_missing(user["id"]),
+            **chapter_ctx(user),
         })
 
     @app.post("/tasks/new")
@@ -495,7 +523,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                             "annotation_ids")}
         used = db.tasks_created_today(user["id"])
         page_ctx = {"form": values, "used_today": used, "quota": user["daily_quota"],
-                    "max_upload": _filesize(settings.max_upload_bytes)}
+                    "max_upload": _filesize(settings.max_upload_bytes), **chapter_ctx(user)}
 
         def fail(msg: str, code: int = 400):
             return render(request, "new_task.html", {**page_ctx, "error": msg}, code)
@@ -543,6 +571,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if len(values["sections"]) > 40:
                 return fail("范围写得太长（例如 5.1-5.3）。")
             params["sections"] = values["sections"]
+        allowed = chapters.allowed_for(db, user)
+        if allowed is not None:
+            ch = params.get("chapter")
+            if ch is not None and ch not in allowed:
+                row = next((r for r in db.list_chapters() if r["num"] == ch), None)
+                who = (f"由 {row['username']} 负责" if row and row["username"] else "还没有分给任何人")
+                return fail(f"第 {ch} 章{who}。你只能给自己负责的章提任务"
+                            f"（{chapters.label(allowed) or '你还没有分到章'}）；对别的章有意见，"
+                            "可以在「书稿批注」里写批注，由负责人来改。", 403)
+            if not allowed:
+                return fail("你还没有分到负责的章节，暂时不能提交任务。请联系管理员在「管理 → 章节分工」里给你分配。", 403)
         if used >= user["daily_quota"]:
             return fail(f"今天的任务额度已用完（{used}/{user['daily_quota']}），明天再来或联系管理员。", 429)
         if model_missing(user["id"]):
@@ -593,7 +632,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         parent = db.get_task(task["parent_id"]) if task.get("parent_id") else None
         children = db.child_tasks(task_id)
         merge_info = next((e["message"] for e in reversed(events) if e["step"] == "合并"), None)
+        touched = touched_chapters(parsed, task["user_id"]) if parsed else []
         return render(request, "task_detail.html", {
+            "touched": touched,
             "task": task, "artifacts": artifacts, "diff": parsed, "diff_art": diff_art,
             "pdfs": pdfs, "events": events, "parent": parent, "children": children,
             "last_event_id": events[-1]["id"] if events else 0,
@@ -698,6 +739,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return render(request, "book.html", {
             "art": art, "older": db.open_book_annotations_elsewhere(art["id"]) if art else [],
             "book_task": db.get_task(art["task_id"]) if art else None,
+            "chapter_plan": db.list_chapters(),
         })
 
     def ann_json(a: dict, user: dict) -> dict:
@@ -957,8 +999,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             exp = parse_ts(inv["expires_at"])
             inv["state"] = ("used" if inv["used_by"] else
                             "expired" if exp and exp < nowdt else "active")
+        plan = db.list_chapters()
         return render(request, "admin.html", {"users": db.list_users(), "invites": invites,
-                                              "new_code": request.query_params.get("new")})
+                                              "new_code": request.query_params.get("new"),
+                                              "chapter_plan": plan, "plan_text": chapters.format_plan(plan)})
+
+    @app.post("/admin/chapters")
+    async def admin_save_chapters(request: Request):
+        admin = require_admin(request)
+        form = await read_form(request)
+        text = str(form.get("plan", ""))
+        if len(text) > 20000:
+            return redirect("/admin#chapters", "分工表太长。", request, "error")
+        users = {u["username"].lower(): u["id"] for u in db.list_users()}
+        rows, errors = chapters.parse_plan(text, users)
+        if errors:
+            return redirect("/admin#chapters", "分工表没有保存：" + "；".join(errors[:5]), request, "error")
+        db.replace_chapters(rows)
+        log.info("%s 更新了章节分工（%d 章）", admin["username"], len(rows))
+        return redirect("/admin#chapters", f"章节分工已保存，共 {len(rows)} 章。" if rows else
+                        "章节分工已清空，不再限制谁能改哪一章。", request)
 
     @app.post("/admin/users/{user_id}")
     async def admin_update_user(request: Request, user_id: int):

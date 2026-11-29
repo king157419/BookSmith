@@ -221,7 +221,8 @@ FORBIDDEN = ("bookstyle.sty", "bookbook.sty", "pandoc-shim.tex", "fonts.tex", "t
 
 
 def run_checks(workdir: Path, *, allow_shrink: bool = False, build_logs: list[str] | None = None,
-               allowed_forbidden: tuple[str, ...] = (), base: str | None = None) -> CheckReport:
+               allowed_forbidden: tuple[str, ...] = (), base: str | None = None,
+               allowed_chapters: list[int] | None = None) -> CheckReport:
     base = base or merge_base(workdir)
     rep = CheckReport()
     rep.changed = changed_files(workdir, base)
@@ -252,6 +253,8 @@ def run_checks(workdir: Path, *, allow_shrink: bool = False, build_logs: list[st
             rep.forbidden.append(p)
         if p.startswith(("tex/",)) or "/notes/" in p and not p.endswith((".md",)) or "/review/" in p:
             rep.forbidden.append(p)
+    from ...chapters import outside
+    rep.forbidden += [f"{p}（不是提交人负责的章）" for p in outside([p for _, p in rep.changed], allowed_chapters)]
     rep.forbidden = sorted(set(rep.forbidden))
 
     # 引用

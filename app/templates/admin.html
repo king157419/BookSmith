@@ -34,6 +34,31 @@
   </div>
 </section>
 
+<section class="card" id="chapters">
+  <h2>章节分工</h2>
+  <p class="small muted">每行一章：<span class="mono">章号 | 部分 | 标题 | 用户名</span>。用户名可以先空着，等同学注册后再填。
+    有分工表时，成员只能给自己负责的章提任务，智能体也只能改这些章的文件（前言、参考文献、图片等公共文件不限）；管理员不受限制。清空后恢复为不限制。</p>
+  <form method="post" action="{{ base }}/admin/chapters" class="form">
+    {{ csrf_field() }}
+    <textarea name="plan" rows="{{ [chapter_plan|length + 3, 8]|max }}" class="mono" spellcheck="false"
+              placeholder="1 | 第一部分 基础 | 生成式 AI 概览 | zhangsan&#10;2 | 第一部分 基础 | 语言模型基础 | zhangsan&#10;3 | 第二部分 预训练 | 数据与分词 | lisi">{{ plan_text }}</textarea>
+    <button class="btn btn-primary btn-small" type="submit">保存分工</button>
+  </form>
+  {% if chapter_plan %}
+  <div class="table-wrap">
+  <table class="table">
+    <thead><tr><th>章</th><th>部分</th><th>标题</th><th>负责人</th></tr></thead>
+    <tbody>
+      {% for c in chapter_plan %}
+      <tr><td data-label="章">第 {{ c.num }} 章</td><td data-label="部分">{{ c.part }}</td><td data-label="标题">{{ c.title }}</td>
+          <td data-label="负责人">{{ c.username or '（未分配）' }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% endif %}
+</section>
+
 <section class="card" id="invites">
   <h2>邀请码</h2>
   {% if new_code %}

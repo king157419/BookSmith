@@ -63,7 +63,7 @@ class MaintainPipeline:
 
         # 程序自检
         rep = run_checks(ctx.workdir, allow_shrink=bool(params.get("allow_shrink")),
-                         build_logs=[b.output for b in ch_results])
+                         build_logs=[b.output for b in ch_results], allowed_chapters=ctx.allowed_chapters)
         if not rep.ok and compile_ok:
             ctx.log("自检", "发现问题，交给智能体修一次：" + "；".join(rep.problems())[:300])
             fix_checks(job, rep, fix_prompt_head=fix_head, title=f"维护#{tid}")
@@ -73,7 +73,7 @@ class MaintainPipeline:
                                            title=f"维护#{tid}", max_rounds=1)
                 compile_ok = all(b.rc == 0 for b in ch_results)
             rep = run_checks(ctx.workdir, allow_shrink=bool(params.get("allow_shrink")),
-                             build_logs=[b.output for b in ch_results])
+                             build_logs=[b.output for b in ch_results], allowed_chapters=ctx.allowed_chapters)
         ctx.log("自检", "通过" if rep.ok else "未通过：" + "；".join(rep.problems())[:300])
 
         arts = []

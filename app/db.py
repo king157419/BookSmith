@@ -90,6 +90,12 @@ CREATE TABLE IF NOT EXISTS annotations(
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_annotations_artifact ON annotations(artifact_id, page);
+CREATE TABLE IF NOT EXISTS chapter_owners(
+    num INTEGER PRIMARY KEY,
+    part TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL DEFAULT '',
+    owner_id INTEGER REFERENCES users(id)
+);
 """
 
 
@@ -441,3 +447,25 @@ class DB:
     def delete_annotation(self, ann_id: int) -> None:
         with self.conn() as c:
             c.execute("DELETE FROM annotations WHERE id=?", (ann_id,))
+
+    # ---------------- 章节分工 ----------------
+    def list_chapters(self) -> list[dict]:
+        with self.conn() as c:
+            rows = c.execute("SELECT ch.*, u.username FROM chapter_owners ch "
+                             "LEFT JOIN users u ON u.id=ch.owner_id ORDER BY ch.num").fetchall()
+            return [dict(r) for r in rows]
+
+    def replace_chapters(self, rows: list[dict]) -> None:
+        with self.conn() as c:
+            c.execute("DELETE FROM chapter_owners")
+            c.executemany("INSERT INTO chapter_owners(num,part,title,owner_id) VALUES(?,?,?,?)",
+                          [(r["num"], r.get("part", ""), r.get("title", ""), r.get("owner_id")) for r in rows])
+
+    def has_chapter_plan(self) -> bool:
+        with self.conn() as c:
+            return c.execute("SELECT 1 FROM chapter_owners LIMIT 1").fetchone() is not None
+
+    def chapters_of(self, user_id: int) -> list[int]:
+        with self.conn() as c:
+            return [r[0] for r in c.execute("SELECT num FROM chapter_owners WHERE owner_id=? ORDER BY num",
+                                            (user_id,)).fetchall()]

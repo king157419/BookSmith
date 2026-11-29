@@ -14,7 +14,7 @@ import threading
 import traceback
 from pathlib import Path
 
-from . import pipelines
+from . import chapters, pipelines
 from .bookrepo import BookRepo, RepoError, branch_name
 from .config import Settings
 from .db import ARTIFACT_KINDS, DB
@@ -141,7 +141,10 @@ class Worker:
             if not u or u["role"] != "admin":
                 self._finish_failed(tid, "提交人还没有配置自己的模型。请先在「我的模型」里填 API Key 或登录账号，再重新提交。")
                 return
-        ctx = Ctx(task=task, workdir=workdir, out_dir=out_dir,
+        allowed = chapters.allowed_for(db, db.get_user(owner))
+        if allowed is not None:
+            logf("worker", "章节分工：只能改" + (chapters.label(allowed) if allowed else "公共文件（没有分到章）"))
+        ctx = Ctx(task=task, workdir=workdir, out_dir=out_dir, allowed_chapters=allowed,
                   log=lambda step, msg: logf(step, msg), cancelled=cancelled,
                   model=cred, save_model=lambda c: self.creds.save(owner, c))
 

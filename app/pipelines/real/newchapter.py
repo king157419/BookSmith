@@ -109,7 +109,8 @@ class NewChapterPipeline:
         compile_ok = all(b.rc == 0 for b in ch_results)
         allowed = ("main.tex",)
         rep = run_checks(ctx.workdir, allow_shrink=bool(params.get("allow_shrink")),
-                         build_logs=[b.output for b in ch_results], allowed_forbidden=allowed)
+                         build_logs=[b.output for b in ch_results], allowed_forbidden=allowed,
+                         allowed_chapters=ctx.allowed_chapters)
         if not rep.ok and compile_ok:
             ctx.log("自检", "发现问题，交给智能体修一次：" + "；".join(rep.problems())[:300])
             fix_checks(job, rep, fix_prompt_head=fix_head, title=f"出新#{tid}")
@@ -119,7 +120,8 @@ class NewChapterPipeline:
                                            title=f"出新#{tid}", max_rounds=1)
                 compile_ok = all(b.rc == 0 for b in ch_results)
             rep = run_checks(ctx.workdir, allow_shrink=bool(params.get("allow_shrink")),
-                             build_logs=[b.output for b in ch_results], allowed_forbidden=allowed)
+                             build_logs=[b.output for b in ch_results], allowed_forbidden=allowed,
+                         allowed_chapters=ctx.allowed_chapters)
         # main.tex 只允许加一行
         diff = git(ctx.workdir, "diff", "--numstat", job.base, "--", "main.tex").stdout.split()
         if diff and (int(diff[0] or 0) > 1 or int(diff[1] or 0) > 0):

@@ -142,6 +142,8 @@ details.card[open] > summary::before { content: "▾ "; }
 .flash { padding: .65rem .9rem; border-radius: 8px; margin: 0 0 1rem; border: 1px solid transparent; font-size: .92rem; word-break: break-word; white-space: pre-line; }
 .flash-ok { background: var(--ok-soft); color: var(--ok); border-color: color-mix(in srgb, var(--ok) 25%, transparent); }
 .flash-error { background: var(--err-soft); color: var(--err); border-color: color-mix(in srgb, var(--err) 25%, transparent); }
+.flash-info { background: var(--accent-soft); color: var(--accent); border-color: color-mix(in srgb, var(--accent) 25%, transparent); }
+.chip-warn { color: var(--warn); font-weight: 600; }
 .flash-warn { background: var(--warn-soft); color: var(--warn); border-color: color-mix(in srgb, var(--warn) 25%, transparent); }
 
 /* ---------- 登录卡片 ---------- */
@@ -481,3 +483,4 @@ table.diff td { padding: 0 .8rem; white-space: pre; tab-size: 4; }
 .textLayer.selecting .endOfContent { top: 0; }
 .nav a { white-space: nowrap; }
 .pdfv-anns .card-head .btn { max-width: 100%; white-space: normal; text-align: left; }
+#chapters textarea { width: 100%; font-size: .85rem; line-height: 1.6; }

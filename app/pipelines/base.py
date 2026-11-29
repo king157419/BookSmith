@@ -44,6 +44,8 @@ class Ctx:
     model: dict | None = None
     # 账号登录（ChatGPT）运行后令牌会轮换：OpenCodeRunner 用它把新的 auth 条目存回去
     save_model: Callable[[dict], None] | None = None
+    # 章节分工：提交人能改的章号；None 表示不受限制（管理员，或没有分工表）
+    allowed_chapters: list[int] | None = None
 
 
 @dataclass

@@ -94,6 +94,14 @@ def task_header(job: Job, what: str) -> str:
     ch = task_chapter(job.ctx)
     if ch:
         parts.append(f"- 涉及章：第 {ch} 章")
+    allowed = job.ctx.allowed_chapters
+    if allowed is not None:
+        from ...chapters import label
+        mine = (f"{label(allowed)}（目录 " + "、".join(f"chapters/ch{n}/" for n in allowed) + "）"
+                if allowed else "没有（提交人还没分到章）")
+        parts.append(f"- 章节分工：提交人负责的章是{mine}。**只能改这些章的文件**；别的章（chapters/chN/、"
+                     "exercises/chNN/、slides/chNN/）一律不要改，需求涉及别的章时，在最终说明里写清楚要改哪里，交给那一章的负责人。"
+                     "前言、参考文献、图片目录等公共文件可以按需改。")
     params = {k: v for k, v in task_params(job.ctx).items() if k not in ("attachments",)}
     if params:
         parts.append("- 任务参数：" + "，".join(f"{k}={v}" for k, v in params.items()))

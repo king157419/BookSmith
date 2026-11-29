@@ -8,6 +8,18 @@
   </div>
 </div>
 
+{% if chapter_plan %}
+<details class="card">
+  <summary><b>章节分工</b> <span class="small muted">批注写在谁的章，就由谁来改</span></summary>
+  <div class="table-wrap">
+  <table class="table">
+    <thead><tr><th>章</th><th>部分</th><th>标题</th><th>负责人</th></tr></thead>
+    <tbody>{% for c in chapter_plan %}<tr><td data-label="章">第 {{ c.num }} 章</td><td data-label="部分">{{ c.part }}</td><td data-label="标题">{{ c.title }}</td><td data-label="负责人">{{ c.username or '（未分配）' }}</td></tr>{% endfor %}</tbody>
+  </table>
+  </div>
+</details>
+{% endif %}
+
 {% if art %}
 <section class="card">
   <p class="small muted">这是最近一次合并后编出来的全书（来自任务 <a href="{{ base }}/tasks/{{ art.task_id }}">#{{ art.task_id }} {{ book_task.title if book_task }}</a>，{{ art.created_at|ts }}）。所有人都能看到全部批注。</p>

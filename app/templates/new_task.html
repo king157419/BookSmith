@@ -10,6 +10,15 @@
 </div>
 {{ form_error(error) }}
 {% if model_missing %}<div class="flash flash-warn" role="status">你还没有配置自己的模型，提交前先去 <a href="{{ base }}/me/model">我的模型</a> 填 API Key 或登录账号。</div>{% endif %}
+{% if my_chapters is not none %}
+<div class="flash {{ 'flash-warn' if not my_chapters else 'flash-info' }}" role="status">
+  {%- if my_chapters -%}
+  你负责的章：{% for c in my_chapters %}第 {{ c.num }} 章{% if c.title %}「{{ c.title }}」{% endif %}{{ '、' if not loop.last }}{% endfor %}。智能体只会改这些章，以及前言、参考文献等公共文件。
+  {%- else -%}
+  你还没有分到负责的章节，暂时不能提交任务。请联系管理员分配。
+  {%- endif -%}
+</div>
+{% endif %}
 <form method="post" action="{{ base }}/tasks/new" enctype="multipart/form-data" class="form card" data-kind-form>
   {{ csrf_field() }}
   {% if form.annotation_ids %}<input type="hidden" name="annotation_ids" value="{{ form.annotation_ids }}">
@@ -36,7 +45,16 @@
 
   <div class="grid-2">
     <label data-for-kind="maintain exercises slides newchapter">章节号 <span class="hint" data-hint-kind="maintain newchapter">可选</span>
+      {% if my_chapters is not none %}
+      <select name="chapter">
+        <option value="">不指定（智能体按需求在你负责的章里定位）</option>
+        {% for c in my_chapters %}
+        <option value="{{ c.num }}" {{ 'selected' if form.chapter|string == c.num|string }}>第 {{ c.num }} 章 {{ c.title }}</option>
+        {% endfor %}
+      </select>
+      {% else %}
       <input name="chapter" type="number" min="0" max="99" inputmode="numeric" value="{{ form.chapter or '' }}">
+      {% endif %}
     </label>
     <label data-for-kind="exercises">题目数量
       <input name="count" type="number" min="1" max="50" inputmode="numeric" value="{{ form.count or 10 }}">

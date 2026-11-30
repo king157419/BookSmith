@@ -18,7 +18,7 @@ from . import chapters, pipelines
 from .bookrepo import BookRepo, RepoError, branch_name
 from .config import Settings
 from .db import ARTIFACT_KINDS, DB
-from .model_creds import CredStore, describe, free_cred
+from .model_creds import CredStore, copilot_models, describe, free_cred, pick_copilot_model
 from .pipelines.base import RESULT_STATUSES, Ctx, PipelineCancelled, Result
 
 log = logging.getLogger("booksmith.worker")
@@ -134,6 +134,12 @@ class Worker:
         out_dir.mkdir(parents=True, exist_ok=True)
         owner = task["user_id"]
         cred = self.creds.get(owner)
+        if cred and cred.get("mode") == "copilot":
+            cred = self._check_copilot(owner, cred, logf)
+            if cred is None:
+                self._finish_failed(tid, "提交人登录的 GitHub 账号没有可用的 Copilot 模型（可能没开通 Copilot 或额度用完）。"
+                                         "请在「我的模型」里换成 API Key，或换一个开通了 Copilot 的账号，再写意见继续修改。")
+                return
         if cred:
             logf("worker", f"使用提交人自己的模型：{describe(cred)}")
         elif self.settings.pipelines == "real" and self.settings.shared_model_for != "all":
@@ -210,6 +216,23 @@ class Worker:
                 self.db.add_artifact(tid, "changes.diff", str(out_dir / "changes.diff"), "diff")
         except Exception as e:
             logf("worker", f"生成 diff 失败：{e}", "warn")
+
+    def _check_copilot(self, owner: int, cred: dict, logf) -> dict | None:
+        """Copilot 账号只能用它开通的模型；选的不能用就换一个能用的（并存回），一个都没有返回 None。
+        查不到（网络问题）就照原样跑。"""
+        avail = copilot_models((cred.get("auth") or {}).get("refresh") or "")
+        if avail is None:
+            return cred
+        cur = cred["model"].partition("/")[2]
+        pick = pick_copilot_model(avail, cur)
+        if pick is None:
+            return None
+        if pick != cur or cred.get("available") != avail:
+            cred = {**cred, "model": f"{cred['provider']}/{pick}", "available": avail}
+            self.creds.save(owner, cred)
+            if pick != cur:
+                logf("worker", f"你的 Copilot 账号用不了 {cur}，改用 {pick}（可用：{'、'.join(avail[:8])}）")
+        return cred
 
     def _register_artifacts(self, tid: int, out_dir: Path, artifacts: list[dict]) -> None:
         out_real = out_dir.resolve()

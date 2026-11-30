@@ -39,6 +39,10 @@ PRESET_BY_ID = {p[0]: p for p in KEY_PRESETS}
 
 COPILOT_CLIENT_ID = "Ov23li8tweQw6odWQebz"
 COPILOT_MODELS = ["gpt-4.1", "gpt-5.4-mini", "gpt-5.4", "claude-sonnet-5.5"]
+# 账号实际能用的模型里，默认挑哪个（越靠前越优先）
+COPILOT_PREFERRED = ["claude-sonnet-5.5", "gpt-5.4", "gpt-5.5", "claude-sonnet-4.6", "gpt-5.4-mini", "gpt-4.1"]
+COPILOT_API = "https://api.githubcopilot.com"
+COPILOT_API_VERSION = "2026-06-01"   # 与 OpenCode v1.19.x plugin/github-copilot/copilot.ts 一致
 CHATGPT_CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
 CHATGPT_ISSUER = "https://auth.openai.com"
 CHATGPT_MODELS = ["gpt-5.4-mini", "gpt-5.4", "gpt-5.5"]
@@ -151,6 +155,45 @@ def _http(method: str, url: str, *, json_body: dict | None = None, form: dict | 
         return status, json.loads(text)
     except ValueError:
         return status, text
+
+
+def copilot_models(token: str) -> list[str] | None:
+    """这个 Copilot 账号实际能用的模型 ID（按 OpenCode 插件同样的规则筛：没被策略禁用、能调工具、
+    在模型选择器里开着）。OpenCode 运行时只认这些，选了别的会在发请求前就报 "Unexpected server error"。
+    查不到（网络问题等）返回 None；账号没开通 Copilot 返回空列表。"""
+    try:
+        status, body = _http("GET", f"{COPILOT_API}/models", timeout=10, headers={
+            "Authorization": "Bearer " + token, "User-Agent": "opencode/1.19.6",
+            "X-GitHub-Api-Version": COPILOT_API_VERSION})
+    except CredError:
+        return None
+    if status in (401, 403, 404):
+        return []
+    if status != 200 or not isinstance(body, dict) or not isinstance(body.get("data"), list):
+        return None
+    out = []
+    for m in body["data"]:
+        if not isinstance(m, dict) or not m.get("model_picker_enabled") or not isinstance(m.get("id"), str):
+            continue
+        if (m.get("policy") or {}).get("state") == "disabled":
+            continue
+        caps = m.get("capabilities") or {}
+        limits, supports = caps.get("limits") or {}, caps.get("supports") or {}
+        if not supports.get("tool_calls") or limits.get("max_output_tokens") is None                 or limits.get("max_prompt_tokens") is None:
+            continue
+        if m["id"] not in out:
+            out.append(m["id"])
+    return out
+
+
+def pick_copilot_model(available: list[str], current: str | None = None) -> str | None:
+    """current 能用就留着，否则按偏好挑一个；一个都没有返回 None。"""
+    if current and current in available:
+        return current
+    for m in COPILOT_PREFERRED:
+        if m in available:
+            return m
+    return available[0] if available else None
 
 
 def _err_text(body) -> str:

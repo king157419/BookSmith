@@ -20,14 +20,22 @@
       <label>换个模型
         <select name="model_id">
           {% set cur = cred.model.split('/', 1)[1] %}
-          {% for m in (COPILOT_MODELS if cred.mode == 'copilot' else CHATGPT_MODELS) %}
+          {% set choices = (cred.available if cred.available else COPILOT_MODELS) if cred.mode == 'copilot' else CHATGPT_MODELS %}
+          {% for m in choices %}
           <option value="{{ m }}" {{ 'selected' if m == cur }}>{{ m }}</option>
           {% endfor %}
-          {% if cur not in (COPILOT_MODELS if cred.mode == 'copilot' else CHATGPT_MODELS) %}<option value="{{ cur }}" selected>{{ cur }}</option>{% endif %}
+          {% if cur not in choices %}<option value="{{ cur }}" selected>{{ cur }}</option>{% endif %}
         </select>
       </label>
       <button class="btn" type="submit">保存</button>
     </form>
+    {% if cred.mode == 'copilot' %}
+      {% if cred.available is defined and cred.available == [] %}
+      <div class="flash flash-warn" role="status">这个 GitHub 账号查不到可用的 Copilot 模型（可能没开通 Copilot），任务会失败。建议删掉这份配置，改填 API Key。</div>
+      {% elif cred.available %}
+      <p class="small muted">列表是你这个 Copilot 账号实际开通的模型。每次跑任务前会再查一次，选的模型用不了会自动换成能用的。</p>
+      {% endif %}
+    {% endif %}
     {% endif %}
     <form method="post" action="{{ base }}/me/model/delete" class="inline" data-confirm="删除这份配置，确定吗？">
       {{ csrf_field() }}<button class="btn btn-danger-ghost" type="submit">删除这份配置</button>

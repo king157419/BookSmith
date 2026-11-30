@@ -715,9 +715,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         state, cred, msg = await asyncio.to_thread(flows.poll, user["id"])
         if state == "done" and cred:
             default = model_creds.COPILOT_MODELS[0] if cred["mode"] == "copilot" else model_creds.CHATGPT_MODELS[1]
+            if cred["mode"] == "copilot":
+                avail = await asyncio.to_thread(model_creds.copilot_models, cred["auth"]["refresh"])
+                if avail is not None:
+                    cred["available"] = avail
+                    default = model_creds.pick_copilot_model(avail) or default
             cred["model"] = f"{cred['provider']}/{default}"
             creds.save(user["id"], cred)
             msg = f"登录成功：{model_creds.describe(cred)}"
+            if cred.get("available") == []:
+                msg += "。但这个 GitHub 账号没有可用的 Copilot 模型（可能没开通 Copilot），任务会失败，建议改填 API Key。"
         return {"state": state, "message": msg}
 
     @app.post("/me/model/choose")
@@ -730,6 +737,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return redirect("/me/model", "请先登录账号。", request, "error")
         if not model_id or len(model_id) > 80 or any(c.isspace() for c in model_id):
             return redirect("/me/model", "模型 ID 格式不对。", request, "error")
+        if cred["mode"] == "copilot" and cred.get("available") and model_id not in cred["available"]:
+            return redirect("/me/model", f"你的 Copilot 账号用不了 {model_id}，请从列表里选。", request, "error")
         cred["model"] = f"{cred['provider']}/{model_id}"
         creds.save(user["id"], cred)
         return redirect("/me/model", f"已改用 {model_id}。", request)

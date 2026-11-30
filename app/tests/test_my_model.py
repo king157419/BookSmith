@@ -135,6 +135,7 @@ def test_device_login_flow(admin_client: Client, monkeypatch):
     answers = [None, {"mode": "copilot", "provider": "github-copilot", "account": "octo",
                       "auth": {"type": "oauth", "refresh": "gho_secret_token_x", "access": "gho_secret_token_x", "expires": 0}}]
     monkeypatch.setattr(model_creds, "device_poll", lambda flow: answers.pop(0))
+    monkeypatch.setattr(model_creds, "copilot_models", lambda tok: None)  # 不联网
     assert m.post("/me/model/login/copilot").status_code == 303
     page = m.get("/me/model").text
     assert "ABCD-1234" in page and "data-device-poll" in page

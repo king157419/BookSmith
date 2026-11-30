@@ -9,7 +9,7 @@
 <link rel="icon" href="{{ base }}/static/shu-emblem.png" type="image/png">
 <script src="{{ base }}/static/app.js?v={{ asset_v }}" defer></script>
 </head>
-<body>
+<body class="{% block body_class %}{% endblock %}">
 <a class="skip-link" href="#main">跳到主要内容</a>
 <header class="topbar">
   <div class="topbar-inner">
@@ -20,8 +20,7 @@
     </a>
     {% if user %}
     <nav class="nav" aria-label="主导航">
-      <a href="{{ base }}/tasks" class="{{ 'active' if path.startswith('/tasks') and not path.startswith('/tasks/new') }}">任务</a>
-      <a href="{{ base }}/tasks/new" class="{{ 'active' if path.startswith('/tasks/new') }}">新建</a>
+      <a href="{{ base }}/tasks" class="{{ 'active' if path.startswith('/tasks') }}">任务</a>
       <a href="{{ base }}/book" class="{{ 'active' if path == '/book' }}">书稿批注</a>
       <a href="{{ base }}/me/model" class="{{ 'active' if path.startswith('/me/model') }}">我的模型</a>
       {% if user.role == 'admin' %}<a href="{{ base }}/admin" class="{{ 'active' if path.startswith('/admin') }}">管理</a>{% endif %}

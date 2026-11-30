@@ -382,7 +382,6 @@ table.diff td { padding: 0 .8rem; white-space: pre; tab-size: 4; }
 @media (max-width: 860px) {
   .layout-2 { grid-template-columns: minmax(0, 1fr); }
   .col-side { position: static; }
-  .layout-2.live .col-side { order: -1; }
   .progress-card .events { max-height: 220px; }
   .pdf-frame iframe { height: 60vh; min-height: 320px; }
 }
@@ -528,3 +527,41 @@ tr.lc-row > td { background: var(--surface) !important; white-space: normal !imp
 .dup-list li > span { display: block; }
 .check-line { display: flex; gap: .5rem; align-items: center; font-weight: 600; }
 .check-line input { width: auto; }
+
+/* ---------- 任务首页：桌面上正好占满一屏，页面本身不滚动，只有任务列表在框里滚 ---------- */
+.head-actions { display: flex; gap: .5rem; flex-wrap: wrap; }
+@media (min-width: 900px) and (min-height: 640px) {
+  body.fit-page { height: 100vh; height: 100dvh; min-height: 0; overflow: hidden; }
+  body.fit-page .footer { display: none; }
+  body.fit-page .container { display: flex; flex-direction: column; min-height: 0; padding-block: 18px 16px; }
+  body.fit-page .book-cover.compact { flex: none; min-height: 0; height: clamp(112px, 17vh, 190px); padding-block: 16px; }
+  body.fit-page .compact .cover-title { margin: 6px 0; font-size: clamp(1.6rem, min(3vw, 5.2vh), 2.8rem); }
+  body.fit-page .tools-section { flex: none; margin: clamp(12px, 2.2vh, 26px) 0; }
+  body.fit-page .tools-section h2 { margin-bottom: 8px; }
+  body.fit-page .tool-photo { aspect-ratio: auto; height: clamp(64px, 11vh, 120px); }
+  body.fit-page .tool-description { padding-block: 8px 10px; }
+  body.fit-page .task-pane { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  body.fit-page .task-pane .page-head { margin-bottom: .6rem; }
+  body.fit-page .task-pane .filters { margin-bottom: .6rem; }
+  body.fit-page .task-pane .task-list { flex: 0 1 auto; min-height: 96px; overflow-y: auto; overscroll-behavior: contain; }
+}
+
+/* ---------- 任务页：进度（计划 + 过程）是主角，需求放在右边 ---------- */
+.task-layout .progress-card .events { max-height: min(60vh, 640px); }
+.task-layout .req-card .pre-text { max-height: 40vh; overflow-y: auto; }
+.plan { border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2); padding: .6rem .9rem .5rem; margin-bottom: .8rem; }
+.plan h3 { margin: 0 0 .35rem; font-size: .9rem; color: var(--ink); }
+.plan-list { list-style: none; margin: 0; padding: 0; font-size: .9rem; }
+.plan-list li { position: relative; padding: .18rem 0 .18rem 1.7rem; line-height: 1.5; }
+.plan-list li::before { content: ""; position: absolute; left: .15rem; top: .42rem; width: .9rem; height: .9rem;
+  border: 1.5px solid var(--line-2); border-radius: 50%; box-sizing: border-box; }
+.plan-list li.plan-in_progress { font-weight: 600; }
+.plan-list li.plan-in_progress::before { border-color: var(--accent); border-right-color: transparent; }
+@media (prefers-reduced-motion: no-preference) {
+  .plan-list li.plan-in_progress::before { animation: plan-spin 1s linear infinite; }
+}
+@keyframes plan-spin { to { transform: rotate(360deg); } }
+.plan-list li.plan-completed { color: var(--muted); }
+.plan-list li.plan-completed::before { content: "✓"; border-color: var(--ok); background: var(--ok); color: #fff;
+  font-size: .62rem; line-height: .78rem; text-align: center; font-weight: 700; }
+.plan-list li.plan-cancelled { color: var(--muted); text-decoration: line-through; }

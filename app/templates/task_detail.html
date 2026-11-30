@@ -12,7 +12,7 @@
   <h1>{{ kind_tag(task.kind) }} {{ task.title }}</h1>
   <div class="meta-line">
     {{ status_badge(task.status) }}
-    <span class="muted small" data-queue-pos>{% if queue_pos %}排队第 {{ queue_pos }} 位{% endif %}</span>
+    <span class="muted small" data-queue-pos>{% if queue_pos %}{% set ahead = queue_pos - 1 + running_now %}{{ '前面还有 ' ~ ahead ~ ' 个任务，轮到它会自动开始' if ahead else '马上开始' }}{% endif %}</span>
     <span class="muted small">提交人 {{ task.username }} · {{ task.created_at|ts }}</span>
     {% if task.branch %}<span class="muted small mono">{{ task.branch }}</span>{% endif %}
   </div>
@@ -59,30 +59,27 @@
 <div class="flash flash-ok">{{ merge_info }}</div>
 {% endif %}
 
-<div class="layout-2{{ ' live' if active }}">
+<div class="layout-2 task-layout{{ ' live' if active }}">
   <div class="col-main">
-    <section class="card">
-      <h2>需求</h2>
-      <div class="pre-text">{{ task.request }}</div>
-      {% if task.params %}
-      <dl class="params small">
-        {% if task.params.chapter is defined %}<div><dt>章节</dt><dd>第 {{ task.params.chapter }} 章</dd></div>{% endif %}
-        {% if task.params.count is defined %}<div><dt>题目数量</dt><dd>{{ task.params.count }}</dd></div>{% endif %}
-        {% if task.params.style is defined %}<div><dt>课件风格</dt><dd>{{ task.params.style }}</dd></div>{% endif %}
-      </dl>
-      {% endif %}
-      {% if attachments %}
-      <h3>附件</h3>
-      <ul class="files">
-        {% for a in attachments %}
-        <li><a href="{{ base }}/tasks/{{ task.id }}/inputs/{{ loop.index0 }}">{{ a.name }}</a> <span class="muted small">{{ a.size|filesize }}</span></li>
+    <section class="card progress-card">
+      <h2>进度</h2>
+      <div class="plan" data-plan {{ 'hidden' if not plan }}>
+        <h3>计划 <span class="small muted" data-plan-count>{% if plan %}{{ plan|selectattr('status', 'equalto', 'completed')|list|length }}/{{ plan|length }}{% endif %}</span></h3>
+        <ol class="plan-list" data-plan-list>
+          {% for p in plan or [] %}<li class="plan-{{ p.status }}">{{ p.content }}</li>{% endfor %}
+        </ol>
+      </div>
+      <div class="current-step">
+        <span class="spinner {{ 'on' if active }}" data-spinner aria-hidden="true"></span>
+        <span data-current-step>{% if shown_events %}{{ shown_events[-1].step }}：{{ shown_events[-1].message }}{% else %}等待开始{% endif %}</span>
+      </div>
+      <p class="small muted live-state" data-live-state>{% if active %}实时更新中…{% endif %}</p>
+      <ol class="events" data-events>
+        {% for e in shown_events %}
+        {% if loop.first or loop.previtem.step != e.step %}<li class="ev-step">{{ e.step }}</li>{% endif %}
+        <li class="ev ev-{{ e.level }}"><time>{{ e.ts[11:19] }}</time><b>{{ e.step }}</b><span>{{ e.message }}</span></li>
         {% endfor %}
-      </ul>
-      {% endif %}
-      {% if task.feedback %}
-      <h3>{{ '审核意见（本轮按此修改）' if task.parent_id else '打回意见' }}</h3>
-      <div class="pre-text quote">{{ task.feedback }}</div>
-      {% endif %}
+      </ol>
     </section>
 
     {% if task.status == 'awaiting_outline' %}
@@ -91,11 +88,6 @@
       <div class="md">{{ (task.outline or task.summary)|markdown }}</div>
       {% if can_edit %}<p><a class="btn btn-primary" href="{{ base }}/tasks/{{ task.id }}/outline">查看并确认大纲</a></p>{% endif %}
     </section>
-    {% elif task.outline and task.kind == 'newchapter' %}
-    <details class="card">
-      <summary><h2 class="inline-h">已确认的大纲</h2></summary>
-      <div class="md">{{ task.outline|markdown }}</div>
-    </details>
     {% endif %}
 
     {% if task.summary and task.status != 'awaiting_outline' %}
@@ -202,20 +194,35 @@
   </div>
 
   <aside class="col-side">
-    <section class="card progress-card">
-      <h2>进度</h2>
-      <div class="current-step">
-        <span class="spinner {{ 'on' if active }}" data-spinner aria-hidden="true"></span>
-        <span data-current-step>{% if events %}{{ events[-1].step }}：{{ events[-1].message }}{% else %}等待开始{% endif %}</span>
-      </div>
-      <p class="small muted live-state" data-live-state>{% if active %}实时更新中…{% endif %}</p>
-      <ol class="events" data-events>
-        {% for e in events %}
-        {% if loop.first or loop.previtem.step != e.step %}<li class="ev-step">{{ e.step }}</li>{% endif %}
-        <li class="ev ev-{{ e.level }}"><time>{{ e.ts[11:19] }}</time><b>{{ e.step }}</b><span>{{ e.message }}</span></li>
+    <section class="card req-card">
+      <h2>需求</h2>
+      <div class="pre-text">{{ task.request }}</div>
+      {% if task.params %}
+      <dl class="params small">
+        {% if task.params.chapter is defined %}<div><dt>章节</dt><dd>第 {{ task.params.chapter }} 章</dd></div>{% endif %}
+        {% if task.params.count is defined %}<div><dt>题目数量</dt><dd>{{ task.params.count }}</dd></div>{% endif %}
+        {% if task.params.style is defined %}<div><dt>课件风格</dt><dd>{{ task.params.style }}</dd></div>{% endif %}
+      </dl>
+      {% endif %}
+      {% if attachments %}
+      <h3>附件</h3>
+      <ul class="files">
+        {% for a in attachments %}
+        <li><a href="{{ base }}/tasks/{{ task.id }}/inputs/{{ loop.index0 }}">{{ a.name }}</a> <span class="muted small">{{ a.size|filesize }}</span></li>
         {% endfor %}
-      </ol>
+      </ul>
+      {% endif %}
+      {% if task.feedback %}
+      <h3>{{ '审核意见（本轮按此修改）' if task.parent_id else '打回意见' }}</h3>
+      <div class="pre-text quote">{{ task.feedback }}</div>
+      {% endif %}
     </section>
+    {% if task.outline and task.kind == 'newchapter' and task.status != 'awaiting_outline' %}
+    <details class="card">
+      <summary><h2 class="inline-h">已确认的大纲</h2></summary>
+      <div class="md">{{ task.outline|markdown }}</div>
+    </details>
+    {% endif %}
   </aside>
 </div>
 {% endblock %}

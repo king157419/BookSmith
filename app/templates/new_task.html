@@ -57,14 +57,14 @@
   </fieldset>
 
   <label>标题
-    <input name="title" required maxlength="100" value="{{ form.title or '' }}" placeholder="例如：第 1 章表 1-6 换成最新型号">
+    <input name="title" required maxlength="300" value="{{ form.title or '' }}" placeholder="例如：第 1 章表 1-6 换成最新型号">
   </label>
   <label>需求描述
     <textarea name="request" rows="7" required maxlength="20000" placeholder="写清楚想改什么、改成什么样、有什么依据或参考。">{{ form.request or '' }}</textarea>
   </label>
 
   <div class="grid-2">
-    <label data-for-kind="maintain exercises slides newchapter">章节号 <span class="hint" data-hint-kind="maintain newchapter">可选</span>
+    <label data-for-kind="maintain exercises slides newchapter">章节号 <span class="hint" data-hint-kind="maintain newchapter exercises slides">不填就按标题里的「第 N 章」「6.1 节」认</span>
       {% if my_chapters is not none %}
       <select name="chapter">
         <option value="">不指定（智能体按需求在你负责的章里定位）</option>
@@ -92,7 +92,7 @@
     </label>
   </div>
 
-  <label>附件 <span class="hint">可选，可多选：老师批注 PDF、参考 PPT 模板等，总计不超过 {{ max_upload }}</span>
+  <label>附件 <span class="hint">可选，可多选：老师批注 PDF、参考资料、参考 PPT 模板等，总计不超过 {{ max_upload }}；zip 会自动解压。写书规范（术语、语气、例题和配图要求）智能体已经内置，不用再附。</span>
     <input name="attachments" type="file" multiple accept=".pdf,.pptx,.potx,.ppt,.docx,.doc,.png,.jpg,.jpeg,.txt,.md,.tex,.zip" data-max-bytes="52428800">
   </label>
 

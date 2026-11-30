@@ -2,15 +2,20 @@
 {% from "_macros.html" import status_badge, kind_tag with context %}
 {% from "_workspace.html" import cover, shortcuts with context %}
 {% block title %}任务{% endblock %}
+{% block body_class %}fit-page{% endblock %}
 {% block content %}
 {{ cover(true) }}
 {{ shortcuts() }}
+<section class="task-pane" aria-label="任务列表">
 <div class="page-head">
   <div>
     <h1>{{ '全部任务' if scope == 'all' else '我的任务' }}</h1>
     <p class="muted">今日已用额度 <b>{{ used_today }}</b> / {{ quota }}</p>
   </div>
-  <a class="btn btn-primary" href="{{ base }}/tasks/new">＋ 新建任务</a>
+  <div class="head-actions">
+    <a class="btn" href="{{ base }}/book">书稿批注</a>
+    <a class="btn btn-primary" href="{{ base }}/tasks/new">＋ 新建任务</a>
+  </div>
 </div>
 
 <form method="get" action="{{ base }}/tasks" class="filters">
@@ -31,7 +36,7 @@
 </form>
 
 {% if tasks %}
-<ul class="task-list">
+<ul class="task-list" data-fit-scroll>
   {% for t in tasks %}
   <li>
     <a class="task-row spot" href="{{ base }}/tasks/{{ t.id }}">
@@ -58,9 +63,9 @@
   <p>没有处于「{{ STATUS_LABELS[status] }}」的任务。</p>
   <a class="btn" href="{{ base }}/tasks{{ '?scope=all' if scope == 'all' }}">查看全部状态</a>
   {% else %}
-  <p>还没有任务。</p>
-  <a class="btn btn-primary" href="{{ base }}/tasks/new">提第一个需求</a>
+  <p>还没有任务。点上面的教材工具，或右上角「新建任务」开始。</p>
   {% endif %}
 </div>
 {% endif %}
+</section>
 {% endblock %}

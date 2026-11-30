@@ -41,7 +41,8 @@
       {{ csrf_field() }}<button class="btn btn-danger-ghost" type="submit">删除这份配置</button>
     </form>
   {% elif is_admin %}
-    <p class="muted">还没配。你是管理员，没配时用服务器上的默认模型。</p>
+    <p><b>不用配，已经能用：服务器默认模型 {{ server_model }}</b></p>
+    <p class="small muted">你是管理员，没配时用服务器 .env 里那把 DeepSeek Key 跑 {{ server_model }}，费用记在这把 Key 上（一个任务通常几毛钱）。OpenCode 的免费模型只给没配模型的同学兜底，它不稳定，所以管理员不用它。下面三种方式只在你想改用自己的 Key 或账号额度时才需要。</p>
   {% elif free_default %}
     <p><b>还没配，先用免费模型：OpenCode 自带的 {{ free_default }}</b></p>
     <p class="small muted">不用 Key、不花钱，可以直接提交任务。它是 OpenCode 限时免费提供的，大家共用一个出口，人多时可能变慢或被限流，哪天也可能停止免费。遇到这些情况，在下面配一个自己的模型就行。</p>

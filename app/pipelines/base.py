@@ -46,6 +46,9 @@ class Ctx:
     save_model: Callable[[dict], None] | None = None
     # 章节分工：提交人能改的章号；None 表示不受限制（管理员，或没有分工表）
     allowed_chapters: list[int] | None = None
+    # 智能体的计划（OpenCode 的 todowrite）：[{"content": "…", "status": "pending|in_progress|completed|cancelled"}]，
+    # 网页任务页顶部实时显示成勾选清单
+    plan: Callable[[list[dict]], None] | None = None
 
 
 @dataclass

@@ -10,7 +10,7 @@
 {%- endmacro %}
 
 {% macro shortcuts() -%}
-{# 工具卡摄影原图（Unsplash），按下方任务顺序排列：
+{# 工具卡摄影原图（Unsplash），图片按任务类型命名（static/tools/<kind>.webp）：
    https://images.unsplash.com/photo-1456513080510-7bf3a84b82f8
    https://images.unsplash.com/photo-1434030216411-0b793f4b4173
    https://images.unsplash.com/photo-1505373877841-8d25f7d46678
@@ -20,9 +20,9 @@
   <div class="tool-grid">
   {% for kind, title, hint in [
     ('maintain', '书稿维护', '修订正文、数据与术语'),
+    ('newchapter', '新章撰写', '从大纲开始编写新章节'),
     ('exercises', '章节习题', '生成学生版与教师版习题'),
-    ('slides', '教学课件', '按章节制作演示文稿'),
-    ('newchapter', '新章撰写', '从大纲开始编写新章节')
+    ('slides', '教学课件', '按章节制作演示文稿')
   ] %}
     {% set target = base ~ '/tasks/new?kind=' ~ kind %}
     <a class="tool-card spot" href="{{ target if user else base ~ '/login?next=' ~ (target|urlencode) }}">

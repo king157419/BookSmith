@@ -14,7 +14,8 @@ from typing import Any, Iterator
 
 TZ = timezone(timedelta(hours=8))
 
-KINDS = ("maintain", "exercises", "slides", "newchapter")
+# 顺序就是页面上的顺序：先两种写书的（维护、新章），再书周边的（习题、课件）
+KINDS = ("maintain", "newchapter", "exercises", "slides")
 STATUSES = (
     "queued", "running", "awaiting_outline", "awaiting_review",
     "merged", "rejected", "failed", "cancelled",
@@ -310,6 +311,10 @@ class DB:
         with self.conn() as c:
             rows = c.execute("SELECT * FROM tasks WHERE parent_id=? ORDER BY id", (task_id,)).fetchall()
             return [task_to_dict(r) for r in rows]
+
+    def running_count(self) -> int:
+        with self.conn() as c:
+            return c.execute("SELECT COUNT(*) FROM tasks WHERE status='running'").fetchone()[0]
 
     def queue_position(self, task_id: int) -> int:
         with self.conn() as c:

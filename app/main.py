@@ -12,6 +12,7 @@ import asyncio
 import json
 import logging
 import mimetypes
+import os
 import re
 import secrets
 from contextlib import asynccontextmanager
@@ -56,6 +57,7 @@ SLIDE_STYLES = [("pptmaster-template", "默认模板（套用服务器上的课�
 SLIDE_STYLE_VALUES = [v for v, _ in SLIDE_STYLES]
 ROLE_LABELS = {"admin": "管理员", "member": "成员"}
 CANCELLABLE = ("queued", "running", "awaiting_outline", "awaiting_review")
+TITLE_MAX = 300
 CONTINUABLE = ("awaiting_review", "failed")   # 可以写意见让智能体在同一分支上接着改
 
 ALLOWED_UPLOAD_EXT = {".pdf", ".pptx", ".potx", ".ppt", ".docx", ".doc", ".png", ".jpg",
@@ -534,8 +536,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if kind not in KINDS:
             return fail("请选择一种能力。")
         title = values["title"]
-        if not (1 <= len(title) <= 100):
-            return fail("标题必填，最多 100 字。")
+        if not (1 <= len(title) <= TITLE_MAX):
+            return fail(f"标题必填，最多 {TITLE_MAX} 字（长的目录、要求写进需求描述）。")
         req_text = values["request"]
         if len(req_text) > 20000:
             return fail("需求描述太长（最多 20000 字）。")
@@ -549,8 +551,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 params["chapter"] = ch
             except (ValueError, AssertionError):
                 return fail("章节号应为 0–99 的整数。")
+        elif (ch := chapter_from_text(title)) is not None:
+            params["chapter"] = ch          # 章节号没填：按标题里的「第 N 章」「6.1 节」识别
         elif kind in ("exercises", "slides"):
-            return fail("出习题和课件需要填写章节号。")
+            return fail("出习题和课件需要填写章节号（或在标题里写明「第 N 章」）。")
         if kind == "exercises":
             try:
                 cnt = int(values["count"] or 10)
@@ -623,7 +627,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if a["status"] == "open":
                 db.update_annotation(a["id"], status="used", used_in_task=tid)
         worker.wake()
-        return redirect(f"/tasks/{tid}", "任务已提交，正在排队。", request)
+        ahead = db.queue_position(tid) - 1 + db.running_count()
+        return redirect(f"/tasks/{tid}", f"任务已提交，前面还有 {ahead} 个任务，轮到它会自动开始。" if ahead
+                        else "任务已提交，马上开始。", request)
 
     @app.get("/tasks/{task_id}")
     async def task_detail(request: Request, task_id: int):
@@ -640,12 +646,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         children = db.child_tasks(task_id)
         merge_info = next((e["message"] for e in reversed(events) if e["step"] == "合并"), None)
         touched = touched_chapters(parsed, task["user_id"]) if parsed else []
+        plan_ev = next((e for e in reversed(events) if e["level"] == "plan"), None)
         return render(request, "task_detail.html", {
             "touched": touched,
+            "plan": _json_or_none(plan_ev["message"]) if plan_ev else None,
+            "shown_events": [e for e in events if e["level"] != "plan"],
             "task": task, "artifacts": artifacts, "diff": parsed, "diff_art": diff_art,
             "pdfs": pdfs, "events": events, "parent": parent, "children": children,
             "last_event_id": events[-1]["id"] if events else 0,
             "queue_pos": db.queue_position(task_id) if task["status"] == "queued" else None,
+            "running_now": db.running_count() if task["status"] == "queued" else 0,
             "is_owner": task["user_id"] == user["id"],
             "can_edit": can_edit(user, task),
             "can_review": user["role"] == "admin" and task["status"] == "awaiting_review",
@@ -666,6 +676,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "flow": {"kind": flow["kind"], "user_code": flow["user_code"],
                      "verify_url": flow["verify_url"]} if flow else None,
             "error": error, "form": form or {}, "is_admin": user["role"] == "admin",
+            "server_model": (os.environ.get("BOOKSMITH_MODEL", "").strip() or "deepseek/deepseek-flash").partition("/")[2],
             "must_configure": settings.pipelines == "real" and settings.shared_model_for != "all"
                               and not settings.member_default_model,
             "free_default": (settings.member_default_model.partition("/")[2] or settings.member_default_model)
@@ -996,11 +1007,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                "level": e["level"], "message": e["message"]}
                     yield f"id: {e['id']}\nevent: log\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
                 status = db.get_status(task_id)
-                if status != last_status:
-                    last_status = status
+                # 排队时前面的任务做完，位置会变：状态没变也要重发
+                ahead = db.queue_position(task_id) - 1 + db.running_count() if status == "queued" else None
+                if (status, ahead) != last_status:
+                    last_status = (status, ahead)
                     info = {"status": status, "label": STATUS_LABELS.get(status, status)}
                     if status == "queued":
                         info["queue_pos"] = db.queue_position(task_id)
+                        info["ahead"] = ahead
                     yield f"event: status\ndata: {json.dumps(info, ensure_ascii=False)}\n\n"
                 if status not in ACTIVE_STATUSES and not evs:
                     yield f"event: done\ndata: {json.dumps({'status': status})}\n\n"
@@ -1126,6 +1140,21 @@ def compose_feedback(text: str, line_comments: str) -> str:
     head = ("## 逐行意见（审核人在改动对比里逐行写的；行号是你这条分支上文件现在的行号，"
             "“被删掉的原第 N 行”指 master 上原文件的行号。行号可能因你修改而偏移，以引用的原文为准定位）")
     return ((text + "\n\n") if text else "") + head + "\n\n" + "\n".join(rows)
+
+
+_CH_RE = (re.compile(r"第\s*(\d{1,2})\s*章"),
+          re.compile(r"(?<![A-Za-z0-9.\-])(\d{1,2})\.\d{1,2}(?:\.\d{1,2})?\s*(?:节|小节)"),   # 「6.1 节」
+          re.compile(r"^\s*(\d{1,2})\.\d{1,2}(?:\.\d{1,2})?(?![\d.])"))                       # 标题开头的「12.3 …」
+
+
+def chapter_from_text(text: str) -> int | None:
+    """从标题里认章号：先找「第 N 章」，没有再找「6.1 节」「12.3」这样的节号。认不出返回 None。"""
+    for rx in _CH_RE:
+        m = rx.search(text or "")
+        if m:
+            n = int(m.group(1))
+            return n if 0 <= n <= 99 else None
+    return None
 
 
 def outcome_line(task: dict) -> str:

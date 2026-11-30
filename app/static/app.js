@@ -107,9 +107,29 @@
 
     var setState = function (text) { if (stateEl) stateEl.textContent = text; };
 
+    var planBox = $("[data-plan]"), planList = $("[data-plan-list]"), planCount = $("[data-plan-count]");
+    var showPlan = function (todos) {
+      if (!planBox || !Array.isArray(todos)) return;
+      planList.textContent = "";
+      var done = 0;
+      todos.forEach(function (t) {
+        var li = document.createElement("li");
+        li.className = "plan-" + (t.status || "pending");
+        li.textContent = t.content || "";
+        if (t.status === "completed") done++;
+        planList.appendChild(li);
+      });
+      if (planCount) planCount.textContent = done + "/" + todos.length;
+      planBox.hidden = todos.length === 0;
+    };
+
     var addEvent = function (ev) {
       if (ev.id <= lastId) return;
       lastId = ev.id;
+      if (ev.level === "plan") {           // 智能体更新了计划：刷新清单，不进事件流
+        try { showPlan(JSON.parse(ev.message)); } catch (e) {}
+        return;
+      }
       var evs = list.querySelectorAll("li.ev");
       var prev = evs.length ? evs[evs.length - 1].querySelector("b") : null;
       if (!prev || prev.textContent !== (ev.step || "")) {
@@ -132,7 +152,8 @@
         badge.textContent = info.label || STATUS_LABELS[info.status] || info.status;
         badge.className = "badge badge-" + info.status;
       }
-      if (qpos) qpos.textContent = info.status === "queued" && info.queue_pos ? "排队第 " + info.queue_pos + " 位" : "";
+      if (qpos) qpos.textContent = info.status !== "queued" ? "" :
+        (info.ahead ? "前面还有 " + info.ahead + " 个任务，轮到它会自动开始" : "马上开始");
       if (spinner) spinner.classList.toggle("on", !!ACTIVE[info.status]);
     };
 

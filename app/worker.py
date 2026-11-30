@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import json
 import logging
 import shutil
 import threading
@@ -156,6 +157,7 @@ class Worker:
             logf("worker", "章节分工：只能改" + (chapters.label(allowed) if allowed else "公共文件（没有分到章）"))
         ctx = Ctx(task=task, workdir=workdir, out_dir=out_dir, allowed_chapters=allowed,
                   log=lambda step, msg: logf(step, msg), cancelled=cancelled,
+                  plan=lambda todos: logf("计划", json.dumps(todos, ensure_ascii=False), "plan"),
                   model=cred, save_model=lambda c: self.creds.save(owner, c))
 
         try:
@@ -189,7 +191,6 @@ class Worker:
         self._register_artifacts(tid, out_dir, result.artifacts)
         if getattr(result, "cost", None):
             try:
-                import json
                 db.update_task(tid, cost_json=json.dumps(
                     merge_cost(task.get("cost_json"), result.cost), ensure_ascii=False))
             except Exception as e:  # 记用量失败不影响任务

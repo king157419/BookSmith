@@ -132,11 +132,21 @@ class FakePipeline:
         ch = self._chapter(ctx)
         rid = self._root_id(ctx)
         if self.kind == "maintain":
+            plan = [{"content": "读需求和相关章节", "status": "completed"},
+                    {"content": "修改书稿", "status": "in_progress"},
+                    {"content": "编译并自检", "status": "pending"}]
+            if ctx.plan:
+                ctx.plan(plan)
             self._step(ctx, "改稿", "修改书稿")
             self._write(ctx, f"booksmith-fake/task-{rid}.md", self._note(ctx))
             BookRepo.commit_all(ctx.workdir, f"agent: 维护 #{t['id']} {t['title']}")
+            if ctx.plan:
+                ctx.plan([{**p, "status": "completed"} if i < 2 else {**p, "status": "in_progress"}
+                          for i, p in enumerate(plan)])
             self._step(ctx, "编译", "编译受影响章节（假）")
             arts.append(self._pdf(ctx, "预览.pdf", "Maintenance preview"))
+            if ctx.plan:
+                ctx.plan([{**p, "status": "completed"} for p in plan])
         elif self.kind == "exercises":
             count = t.get("params", {}).get("count") or 10
             self._step(ctx, "出题", f"生成 {count} 道题并验算答案")

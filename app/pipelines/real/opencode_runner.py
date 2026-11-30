@@ -42,6 +42,7 @@ from .common import (DEFAULT_EXCLUDES, Usage, _kill_tree, add_secret, booksmith_
                      ensure_excludes, env_path, int_env, mask, skills_dir, truncate)
 
 WEBSEARCH_SCRIPT = "/app/scripts/websearch.py"
+PLAN_STATUSES = ("pending", "in_progress", "completed", "cancelled")
 WEBSEARCH_RULES = (f"python3 {WEBSEARCH_SCRIPT} search *", f"python3 {WEBSEARCH_SCRIPT} extract *")
 
 # 模型密钥通过 OpenCode 配置引用私有文件，避免被 bash 工具继承。
@@ -353,6 +354,12 @@ class OpenCodeRunner:
             msg = f"列目录 {rel(inp.get('path'))}"
         elif tool == "skill":
             msg = f"读技能 {inp.get('name', '')}"
+        elif tool == "todowrite" and status == "completed" and getattr(self.ctx, "plan", None):
+            todos = [{"content": mask(truncate(str(t.get("content", "")), 200)),
+                      "status": t.get("status") if t.get("status") in PLAN_STATUSES else "pending"}
+                     for t in (inp.get("todos") or [])[:30] if isinstance(t, dict)]
+            self.ctx.plan(todos)
+            return
         elif tool in ("todowrite", "todoread"):
             todos = inp.get("todos") or []
             msg = "更新待办：" + "；".join(truncate(t.get("content", ""), 30) for t in todos[:5]) if todos else "更新待办"

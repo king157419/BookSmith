@@ -21,6 +21,7 @@ function cleanText(s) {
 
 function init(root) {
   pdfjsLib.GlobalWorkerOptions.workerSrc = root.dataset.worker;
+  const vendor = new URL("./", new URL(root.dataset.worker, location.href)).href;
   const csrf = (document.querySelector('meta[name="csrf-token"]') || {}).content || "";
   const base = root.dataset.base;
   const mode = root.dataset.mode;
@@ -43,7 +44,10 @@ function init(root) {
     let doc;
     try {
       [doc] = await Promise.all([
-        pdfjsLib.getDocument({ url: src, isEvalSupported: false, withCredentials: true }).promise,
+        // cMapUrl：书稿里代码用的仿宋（FandolFang）等 CID 字体没有 ToUnicode，PDF.js 要靠 CMap 才能加载，
+        // 不给就整段中文不显示（浏览器自带阅读器不受影响）。standard_fonts 给没嵌入字体的 PDF 用。
+        pdfjsLib.getDocument({ url: src, isEvalSupported: false, withCredentials: true,
+          cMapUrl: vendor + "cmaps/", cMapPacked: true, standardFontDataUrl: vendor + "standard_fonts/" }).promise,
         loadAnns(),
       ]);
     } catch (e) {

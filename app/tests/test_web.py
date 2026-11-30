@@ -505,3 +505,15 @@ def test_upload_limits(admin_client: Client):
     files = [("attachments", ("evil.exe", io.BytesIO(b"x"), "application/octet-stream"))]
     r = c.new_task(files=files)
     assert r.status_code == 400 and "不支持的附件类型" in r.text
+
+
+def test_pdfjs_cmaps_shipped():
+    """书稿代码里的仿宋（FandolFang）没有 ToUnicode，PDF.js 没有 CMap 就整段中文不显示。"""
+    from pathlib import Path
+    static = Path(__file__).resolve().parents[1] / "static"
+    vendor = static / "vendor" / "pdfjs"
+    for name in ("Adobe-GB1-UCS2", "Adobe-CNS1-UCS2", "Adobe-Japan1-UCS2", "Adobe-Korea1-UCS2", "UniGB-UCS2-H"):
+        assert (vendor / "cmaps" / f"{name}.bcmap").is_file(), name
+    assert (vendor / "standard_fonts" / "FoxitSerif.pfb").is_file()
+    js = (static / "pdfview.js").read_text(encoding="utf-8")
+    assert "cMapUrl" in js and "cMapPacked: true" in js and "standardFontDataUrl" in js

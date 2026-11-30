@@ -139,8 +139,9 @@ def task_header(job: Job, what: str) -> str:
              f"- 标题：{t.get('title') or ''}",
              f"- 分支：{t.get('branch') or ''}（你只在这个分支上工作和提交；不要切换分支，不要碰 master）"]
     ch = task_chapter(job.ctx)
-    if ch:
-        parts.append(f"- 涉及章：第 {ch} 章")
+    chs = task_params(job.ctx).get("chapters") or ([ch] if ch else [])
+    if chs:
+        parts.append(f"- 涉及章：第 {'、'.join(str(n) for n in chs)} 章")
     allowed = job.ctx.allowed_chapters
     if allowed is not None:
         from ...chapters import label
@@ -149,10 +150,14 @@ def task_header(job: Job, what: str) -> str:
         parts.append(f"- 章节分工：提交人负责的章是{mine}。**只能改这些章的文件**；别的章（chapters/chN/、"
                      "exercises/chNN/、slides/chNN/）一律不要改，需求涉及别的章时，在最终说明里写清楚要改哪里，交给那一章的负责人。"
                      "前言、参考文献、图片目录等公共文件可以按需改。")
-    params = {k: v for k, v in task_params(job.ctx).items() if k not in ("attachments",)}
+    params = {k: v for k, v in task_params(job.ctx).items()
+              if k not in ("attachments", "chapters", "chapter_text", "model")}
     if params:
         parts.append("- 任务参数：" + "，".join(f"{k}={v}" for k, v in params.items()))
     parts.append("\n## 需求原文（来自提需求的人）\n" + (t.get("request") or t.get("title") or ""))
+    ct = (task_params(job.ctx).get("chapter_text") or "").strip()
+    if ct:
+        parts.append("\n## 提需求的人写的章节与目录（按这个范围做）\n" + ct)
     if job.attachments_text:
         parts.append(job.attachments_text)
     parts.append(PLAN_RULE)

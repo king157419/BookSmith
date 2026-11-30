@@ -383,7 +383,8 @@ class OpenCodeRunner:
         self.log_dir.mkdir(parents=True, exist_ok=True)
         ev_path = self.log_dir / f"opencode-{self._n:02d}.jsonl"
         err_path = self.log_dir / f"opencode-{self._n:02d}.stderr.txt"
-        cmd = [self.bin, "run", "--format", "json", "--dir", str(self.workdir), "-m", self.model,
+        # --thinking：把模型的思考过程也作为 reasoning 事件输出（网页「思考」视图要用；不加就没有）
+        cmd = [self.bin, "run", "--format", "json", "--thinking", "--dir", str(self.workdir), "-m", self.model,
                "--title", title]
         for f in files:
             cmd += ["-f", str(f)]

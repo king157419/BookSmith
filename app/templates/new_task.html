@@ -64,7 +64,7 @@
   </label>
 
   <div class="grid-2">
-    <label data-for-kind="maintain exercises slides newchapter">章节号 <span class="hint" data-hint-kind="maintain newchapter exercises slides">不填就按标题里的「第 N 章」「6.1 节」认</span>
+    <label data-for-kind="maintain exercises slides newchapter">章节号 <span class="hint" data-hint-kind="maintain newchapter exercises slides">可以写好几章；不填就按标题里的「第 N 章」「6.1 节」认</span>
       {% if my_chapters is not none %}
       <select name="chapter">
         <option value="">不指定（智能体按需求在你负责的章里定位）</option>
@@ -73,7 +73,7 @@
         {% endfor %}
       </select>
       {% else %}
-      <input name="chapter" type="number" min="0" max="99" inputmode="numeric" value="{{ form.chapter or '' }}">
+      <textarea name="chapter" rows="1" maxlength="3000" data-autogrow placeholder="例如 12，或 12、13；也可以直接粘贴目录（12.1 …、13.2 …），会从里面认出章号">{{ form.chapter or '' }}</textarea>
       {% endif %}
     </label>
     <label data-for-kind="exercises">题目数量

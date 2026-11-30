@@ -572,9 +572,7 @@ tr.lc-row > td { background: var(--surface) !important; white-space: normal !imp
 .view-seg button:last-child { border-right: 0; }
 .view-seg button.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
 .view-seg button:hover:not(.on) { background: var(--surface-2); }
-[data-view="normal"] .events li.ev-tool:not(.shown),
-[data-view="normal"] .events li.ev-think:not(.shown),
-[data-view="thinking"] .events li.ev-tool:not(.shown) { display: none; }
+.events li.ev.hid { display: none; }
 .events li.ev-fold { list-style: none; padding: .15rem 0 .15rem 4.6em; border-bottom: 1px solid var(--line); }
 .events li.ev-fold button { border: 0; background: none; padding: .1rem .3rem; color: var(--muted); font: inherit;
   font-size: .8rem; cursor: pointer; border-radius: 5px; }
@@ -585,3 +583,11 @@ tr.lc-row > td { background: var(--surface) !important; white-space: normal !imp
 .form-actions { align-items: center; }
 .form .form-actions .model-pick { display: flex; flex-direction: row; align-items: center; gap: .5rem; margin: 0 auto 0 0; font-size: .9rem; flex-wrap: wrap; }
 .form-actions .model-pick select { width: auto; min-width: 15rem; }
+.events li.ev-note { list-style: none; padding: .5rem .2rem; color: var(--muted); font-size: .8rem; }
+.events li.ev-think { display: block; margin: .3rem 0 .3rem 4.6em; padding: .35rem .7rem; border-left: 3px solid var(--line-2);
+  background: var(--surface-2); border-radius: 0 6px 6px 0; border-bottom: 0; }
+.events li.ev-think time, .events li.ev-think b { display: none; }
+.events li.ev-think span::before { content: "思考　"; font-style: normal; font-weight: 600; color: var(--ink-2); }
+.events li.ev-say span { font-size: .88rem; }
+.params .params-wide { flex-basis: 100%; flex-direction: column; gap: .2rem; }
+.params .params-wide dd { max-height: 12rem; overflow-y: auto; }

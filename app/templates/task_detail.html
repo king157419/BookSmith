@@ -210,7 +210,8 @@
       <div class="pre-text">{{ task.request }}</div>
       {% if task.params %}
       <dl class="params small">
-        {% if task.params.chapter is defined %}<div><dt>章节</dt><dd>第 {{ task.params.chapter }} 章</dd></div>{% endif %}
+        {% if task.params.chapter is defined %}<div><dt>章节</dt><dd>第 {{ (task.params.chapters or [task.params.chapter])|join('、') }} 章</dd></div>{% endif %}
+        {% if task.params.chapter_text %}<div class="params-wide"><dt>章节目录</dt><dd class="pre-text">{{ task.params.chapter_text }}</dd></div>{% endif %}
         {% if task.params.model is defined %}<div><dt>模型</dt><dd>{{ '免费模型（自动挑）' if task.params.model == 'free' else (task.params.model.split(':', 1)[1] if ':' in task.params.model else '我的模型') }}</dd></div>{% endif %}
         {% if task.params.count is defined %}<div><dt>题目数量</dt><dd>{{ task.params.count }}</dd></div>{% endif %}
         {% if task.params.style is defined %}<div><dt>课件风格</dt><dd>{{ task.params.style }}</dd></div>{% endif %}

@@ -573,12 +573,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return fail("请写需求描述：想改什么、改成什么样。")
         params: dict = {}
         if values["chapter"]:
-            try:
-                ch = int(values["chapter"])
-                assert 0 <= ch <= 99
-                params["chapter"] = ch
-            except (ValueError, AssertionError):
-                return fail("章节号应为 0–99 的整数。")
+            # 章节号框是可以写多行的文本框：可以写「12」「12、13」，也可以直接粘贴一段目录
+            if len(values["chapter"]) > 3000:
+                return fail("章节号那一栏写得太长了，详细目录请写进需求描述。")
+            nums = chapters_from_text(values["chapter"])
+            if not nums:
+                return fail("章节号那一栏没认出章号：写成「12」或「12、13」，或者「第 12 章」。")
+            params["chapter"] = nums[0]
+            if len(nums) > 1:
+                params["chapters"] = nums
+            if not re.fullmatch(r"[\s\d,，、;；和及第章/-]*", values["chapter"]):
+                params["chapter_text"] = values["chapter"]      # 粘贴了目录：原样交给智能体
         elif (ch := chapter_from_text(title)) is not None:
             params["chapter"] = ch          # 章节号没填：按标题里的「第 N 章」「6.1 节」识别
         elif kind in ("exercises", "slides"):
@@ -607,8 +612,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             params["sections"] = values["sections"]
         allowed = chapters.allowed_for(db, user)
         if allowed is not None:
-            ch = params.get("chapter")
-            if ch is not None and ch not in allowed:
+            ch = next((n for n in (params.get("chapters") or [params.get("chapter")])
+                       if n is not None and n not in allowed), None)
+            if ch is not None:
                 row = next((r for r in db.list_chapters() if r["num"] == ch), None)
                 who = (f"由 {row['username']} 负责" if row and row["username"] else "还没有分给任何人")
                 return fail(f"第 {ch} 章{who}。你只能给自己负责的章提任务"
@@ -1176,6 +1182,21 @@ def compose_feedback(text: str, line_comments: str) -> str:
 _CH_RE = (re.compile(r"第\s*(\d{1,2})\s*章"),
           re.compile(r"(?<![A-Za-z0-9.\-])(\d{1,2})\.\d{1,2}(?:\.\d{1,2})?\s*(?:节|小节)"),   # 「6.1 节」
           re.compile(r"^\s*(\d{1,2})\.\d{1,2}(?:\.\d{1,2})?(?![\d.])"))                       # 标题开头的「12.3 …」
+
+
+def chapters_from_text(text: str) -> list[int]:
+    """章节号栏：「12」「12、13」「第 12 章」或一段目录（「12.1 …」「13.2 …」）→ [12, 13]，去重保序。"""
+    text = text or ""
+    # 有「第 N 章」或「12.1」这样的节号时只认它们（目录正文里的「Top 5」之类的数字不算章号）；
+    # 否则（只写了「12、13」）认所有一两位数
+    strong = r"第\s*(\d{1,2})\s*章|(?<![A-Za-z0-9.\-])(\d{1,2})\.\d{1,2}(?:\.\d{1,2})?(?![0-9.])"
+    found = list(re.finditer(strong, text)) or list(re.finditer(r"(?<![A-Za-z0-9.\-])(\d{1,2})(?![0-9.])", text))
+    nums: list[int] = []
+    for m in found:
+        n = int(next(g for g in m.groups() if g))
+        if 0 <= n <= 99 and n not in nums:
+            nums.append(n)
+    return nums
 
 
 def chapter_from_text(text: str) -> int | None:

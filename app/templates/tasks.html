@@ -49,7 +49,7 @@
         </div>
         <div class="task-row-meta muted small">
           {% if scope == 'all' %}{{ t.username }} · {% endif %}{{ t.created_at|ts }}
-          {% if t.params.chapter is defined %} · 第 {{ t.params.chapter }} 章{% endif %}
+          {% if t.params.chapter is defined %} · 第 {{ (t.params.chapters or [t.params.chapter])|join('、') }} 章{% endif %}
         </div>
       </div>
       {{ status_badge(t.status) }}

@@ -66,6 +66,15 @@
     sync();
   }
 
+  // ---------- 会随内容变高的文本框（章节号可以写好几行） ----------
+  $all("textarea[data-autogrow]").forEach(function (t) {
+    var fit = function () { t.style.height = "auto"; t.style.height = t.scrollHeight + 2 + "px"; };
+    t.style.overflowY = "hidden";
+    t.style.resize = "none";
+    t.addEventListener("input", fit);
+    fit();
+  });
+
   // ---------- 复制邀请码 ----------
   $all("[data-copy]").forEach(function (b) {
     b.addEventListener("click", function () {
@@ -95,45 +104,74 @@
   }
 
   // ---------- 任务详情：进度的三种显示方式（照 Claude Desktop：简洁 / 思考 / 详细） ----------
-  // 简洁：工具操作（读、改、运行……）和思考都收起来，连续的一串折成一行「N 个操作」，点开看；
-  // 思考：再显示智能体的思考；详细：全部展开。选择记在浏览器里。
+  // 每个步骤（ev-step 分隔）是一块：
+  //   简洁：只留智能体说的话、提醒/出错、这一步的结果（最后一条普通记录）；其余（读改文件、运行命令、思考、过程记录）
+  //         收成一行「▸ 展开 N 条」，点开后在原位置显示，再点「▾ 收起」收回去；
+  //   思考：同简洁，另外把智能体的思考单独显示出来；
+  //   详细：全部展开，不折叠。
   var viewRoot = $("[data-view-root]");
   var refold = function () {};
   if (viewRoot) {
     var evList = $("[data-events]", viewRoot);
-    var hiddenIn = function (li, view) {
-      if (li.classList.contains("shown")) return false;
-      if (view === "verbose") return false;
-      if (li.classList.contains("ev-tool")) return true;
-      return view === "normal" && li.classList.contains("ev-think");
-    };
+    var opened = [];                 // 用户手动展开的步骤（存分隔行元素）
+    var isOpen = function (h) { return opened.indexOf(h) >= 0; };
     refold = function () {
       var view = viewRoot.getAttribute("data-view");
-      $all("li.ev-fold", evList).forEach(function (x) { x.remove(); });
-      var run = [];
-      var flush = function () {
-        if (!run.length) return;
-        var tools = run.filter(function (x) { return x.classList.contains("ev-tool"); }).length;
-        var thinks = run.length - tools;
+      $all("li.ev-fold, li.ev-note", evList).forEach(function (x) { x.remove(); });
+      var blocks = [], cur = null, anyThink = false;
+      Array.prototype.forEach.call(evList.children, function (li) {
+        if (li.classList.contains("ev-step")) { cur = { head: li, items: [] }; blocks.push(cur); }
+        else if (li.classList.contains("ev")) {
+          if (!cur) { cur = { head: null, items: [] }; blocks.push(cur); }
+          cur.items.push(li);
+          if (li.classList.contains("ev-think")) anyThink = true;
+        }
+      });
+      blocks.forEach(function (b) {
+        var keep = [];
+        if (view === "verbose") keep = b.items.slice();
+        else {
+          var lastInfo = null;
+          b.items.forEach(function (x) {
+            var c = x.classList;
+            if (c.contains("ev-say") || c.contains("ev-warn") || c.contains("ev-error")) keep.push(x);
+            else if (c.contains("ev-think")) { if (view === "thinking") keep.push(x); }
+            else if (c.contains("ev-info")) lastInfo = x;
+          });
+          if (lastInfo) keep.push(lastInfo);
+          if (!keep.length && b.items.length) keep.push(b.items[b.items.length - 1]);
+        }
+        var hidden = b.items.filter(function (x) { return keep.indexOf(x) < 0; });
+        var open = b.head && isOpen(b.head);
+        b.items.forEach(function (x) { x.classList.toggle("hid", keep.indexOf(x) < 0 && !open); });
+        if (!hidden.length) return;
+        var tools = hidden.filter(function (x) { return x.classList.contains("ev-tool"); }).length;
+        var thinks = hidden.filter(function (x) { return x.classList.contains("ev-think"); }).length;
+        var other = hidden.length - tools - thinks;
+        var what = [tools ? tools + " 个操作" : "", thinks ? thinks + " 段思考" : "", other ? other + " 条过程记录" : ""]
+          .filter(Boolean).join("、");
         var f = document.createElement("li");
         f.className = "ev-fold";
-        var b = document.createElement("button");
-        b.type = "button";
-        b.textContent = "▸ " + [tools ? tools + " 个操作" : "", thinks ? thinks + " 段思考" : ""].filter(Boolean).join("、");
-        var items = run.slice();
-        b.addEventListener("click", function () {
-          items.forEach(function (x) { x.classList.add("shown"); });
-          f.remove();
+        var btn = document.createElement("button");
+        btn.type = "button";
+        btn.setAttribute("aria-expanded", open ? "true" : "false");
+        btn.textContent = open ? "▾ 收起（" + what + "）" : "▸ 展开 " + what;
+        btn.addEventListener("click", function () {
+          if (!b.head) return;
+          var i = opened.indexOf(b.head);
+          if (i >= 0) opened.splice(i, 1); else opened.push(b.head);
+          refold();
         });
-        f.appendChild(b);
-        evList.insertBefore(f, items[0]);
-        run = [];
-      };
-      Array.prototype.forEach.call(evList.children, function (li) {
-        if (li.classList.contains("ev") && hiddenIn(li, view)) run.push(li);
-        else if (!li.classList.contains("ev-fold")) flush();
+        f.appendChild(btn);
+        var anchor = b.head ? b.head.nextSibling : b.items[0];
+        evList.insertBefore(f, anchor);
       });
-      flush();
+      if (view === "thinking" && !anyThink) {
+        var n = document.createElement("li");
+        n.className = "ev-note";
+        n.textContent = "这个任务没有记录思考过程：11 月 30 日晚上之后提交的任务才会记录智能体的思考。";
+        evList.insertBefore(n, evList.firstChild);
+      }
     };
     var setView = function (view) {
       viewRoot.setAttribute("data-view", view);
@@ -142,7 +180,7 @@
         b.classList.toggle("on", on);
         b.setAttribute("aria-pressed", on ? "true" : "false");
       });
-      $all("li.ev.shown", evList).forEach(function (x) { x.classList.remove("shown"); });
+      opened = [];
       refold();
     };
     var saved = "normal";

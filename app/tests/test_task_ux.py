@@ -138,3 +138,36 @@ def test_view_modes_markup(admin_client: Client):
     tid = int(c.new_task().headers["location"].rsplit("/", 1)[1])
     page = c.get(f"/tasks/{tid}").text
     assert 'data-view="thinking"' in page and 'data-view="verbose"' in page and "新建了任务" in page
+
+
+def test_chapters_box_accepts_many(admin_client: Client):
+    from app.main import chapters_from_text
+    assert chapters_from_text("12、13") == [12, 13]
+    assert chapters_from_text("第 12 章 和 第13章") == [12, 13]
+    assert chapters_from_text("12.1 RAG 整体架构 Top 5 检索\n12.2 文档解析\n13.1 三种方法") == [12, 13]
+    assert chapters_from_text("abc") == []
+    c = admin_client
+    toc = "12.1 RAG 整体架构与适用场景\n12.2 文档解析、分块\n13.1 微调概览"
+    r = c.new_task(title="写第 12、13 章", chapter=toc)
+    tid = int(r.headers["location"].rsplit("/", 1)[1])
+    p = c.db.get_task(tid)["params"]
+    assert p["chapter"] == 12 and p["chapters"] == [12, 13] and p["chapter_text"] == toc
+    page = c.get(f"/tasks/{tid}").text
+    assert "第 12、13 章" in page and "12.2 文档解析、分块" in page
+    form = c.get("/tasks/new").text
+    assert '<textarea name="chapter"' in form and "data-autogrow" in form
+    assert c.new_task(title="x", chapter="没有数字").status_code == 400
+
+
+def test_agent_header_has_chapters_and_toc(tmp_path):
+    ctx = Ctx(task={"id": 1, "title": "t", "branch": "b", "request": "写",
+                    "params": {"chapter": 12, "chapters": [12, 13], "chapter_text": "13.1 微调概览", "model": "free"}},
+              workdir=tmp_path, out_dir=tmp_path, log=lambda *_: None, cancelled=lambda: False)
+    head = task_header(SimpleNamespace(ctx=ctx, attachments_text=""), "写新内容")
+    assert "第 12、13 章" in head and "13.1 微调概览" in head and "model=" not in head
+
+
+def test_opencode_asks_for_thinking():
+    from pathlib import Path
+    import app.pipelines.real.opencode_runner as r
+    assert '"--thinking"' in Path(r.__file__).read_text(encoding="utf-8")

@@ -591,3 +591,14 @@ tr.lc-row > td { background: var(--surface) !important; white-space: normal !imp
 .events li.ev-say span { font-size: .88rem; }
 .params .params-wide { flex-basis: 100%; flex-direction: column; gap: .2rem; }
 .params .params-wide dd { max-height: 12rem; overflow-y: auto; }
+/* 进度里智能体说的话、思考：渲染后的 Markdown，排得紧一点 */
+.ev .ev-md { min-width: 0; font-size: .86rem; line-height: 1.6; }
+.ev .ev-md > :first-child { margin-top: 0; }
+.ev .ev-md > :last-child { margin-bottom: 0; }
+.ev .ev-md h1, .ev .ev-md h2, .ev .ev-md h3, .ev .ev-md h4 { font-size: .9rem; margin: .5rem 0 .2rem; }
+.ev .ev-md p { margin: .2rem 0; }
+.ev .ev-md ul, .ev .ev-md ol { margin: .2rem 0; padding-left: 1.3rem; }
+.ev .ev-md table { font-size: .8rem; display: block; overflow-x: auto; }
+.ev .ev-md pre { font-size: .78rem; overflow-x: auto; }
+.events li.ev-think .ev-md { color: var(--muted); font-style: italic; }
+.events li.ev-think .ev-md::before { content: "思考"; display: block; font-style: normal; font-weight: 600; color: var(--ink-2); font-size: .8rem; }

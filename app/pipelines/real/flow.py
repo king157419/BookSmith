@@ -247,9 +247,91 @@ def fix_checks(job: Job, rep: CheckReport, *, fix_prompt_head: str, title: str) 
     prompt = (f"{fix_prompt_head}\n\n## 自检发现的问题\n" + "\n".join(f"- {p}" for p in rep.problems()) +
               "\n\n逐条处理：\n"
               "- 找不到的引用（被删掉的标签别处还在引用时，改引用处，或把标签挂到新内容里意思相同的位置）：改成全书中存在的标签/文献键（用 grep 查），或补上对应的 \\label / \\bibitem（只补你能确认的真实文献）。\n"
+              "- 结构问题：把标题前的导语、图移到这个文件第一个标题下面，或改写成上一级的导语；"
+              "`\\label` 不要挂在 `\\paragraph` 上，空的 `\\paragraph` 删掉（见 booksmith-book 第十三节）。\n"
               "- 改了不允许改的文件：用 `git diff` 看清楚，恢复成原样（可以用 edit 工具改回）。\n"
               "改完 git add 改过的文件并 git commit。最后用三五行中文说明处理结果。")
     agent(job, prompt, title=f"{title} 修复自检", step="修复自检")
+
+
+# ---------------------------------------------------------------- 自动审稿
+REVIEW_PROMPT = """## 你现在是审稿人（只读，不改任何文件）
+
+上一个会话已经按需求改好书稿并提交。请审这次改动，找出必须改的问题。**不要修改任何文件，不要 git commit**，只输出审稿意见。
+
+怎么审：
+1. `git diff {base}...HEAD --stat` 看改了哪些文件；用读文件工具读改动后的文件（按 chapter.tex 的 \\input 顺序读），对照 `git diff {base}...HEAD` 看具体改了什么。
+2. 读技能 booksmith-book（特别是第十三节「按目录重组」和 references/writing-rules.md）、本章 `素材.md` 里的目标目录。
+3. 重点查：
+   - 结构：每一节是否只讲目标目录里这一节的主题；有没有内容放错节、两处重复、某节明显单薄；先讲的内容有没有用到后面才讲的概念；
+   - 排版硬伤：文件第一个标题前的正文/图、`\\label` 挂在 `\\paragraph` 上、旧书节号没改、章首导语和知识地图图跟新目录对不上；
+   - 正确性：例题逐项验算（口径、单位、约等号）；技术说法和工具举例是否过时（截至 2026 年 11 月）；
+   - 写法：对照 writing-rules.md（术语首次出现要解释、同层级才并列、作者口吻、不写空话）。
+4. 跨章的 `\\ref` 先 `grep -rn "label{{名字}}" chapters` 确认标签是否真的不存在，再说它断了。
+
+最后一条消息只输出下面的格式（中文）：
+
+## 必须改
+1. `文件` 位置（附近原文的一小段）：问题。怎么改。
+（最多 10 条，按严重程度排序；没有就写「无」）
+
+## 可以不改
+- 一两句话列出次要问题（最多 5 条）
+"""
+
+
+def review_threshold() -> int:
+    from .common import int_env
+    return int_env("BOOKSMITH_REVIEW_MIN_LINES", 200)
+
+
+def changed_lines(workdir: Path, base: str) -> int:
+    from .common import git
+    p = git(workdir, "diff", "--numstat", f"{base}...HEAD", "--", "chapters", "front", "appendix")
+    n = 0
+    for line in p.stdout.splitlines():
+        a, _, rest = line.partition("\t")
+        d, _, _ = rest.partition("\t")
+        n += int(a) if a.isdigit() else 0
+        n += int(d) if d.isdigit() else 0
+    return n
+
+
+def review_and_fix(job: Job, *, fix_prompt_head: str, title: str) -> str | None:
+    """改动较大时（默认 ≥200 行）：另开一个会话当审稿人（只读），再开一个会话按审稿意见改。
+    返回给结果说明看的一小段（审了几条、改了什么）；没审就返回 None。"""
+    from .common import git
+    ctx = job.ctx
+    n = changed_lines(ctx.workdir, job.base)
+    if n < review_threshold():
+        return None
+    ctx.log("审稿", f"这次改动有 {n} 行，先由另一个会话审一遍再交给你")
+    before = head(ctx.workdir)
+    r = agent(job, REVIEW_PROMPT.format(base=job.base), title=f"{title} 审稿", step="审稿")
+    # 审稿人只能读：万一它改了文件或提交了，全部退回审稿前的状态
+    if head(ctx.workdir) != before or git(ctx.workdir, "status", "--porcelain", "--untracked-files=no").stdout.strip():
+        git(ctx.workdir, "reset", "--hard", before)
+        ctx.log("审稿", "审稿会话动了文件，已退回审稿前的状态")
+    review = (r.text or "").strip()
+    try:
+        logs = Path(ctx.out_dir) / "logs"
+        logs.mkdir(parents=True, exist_ok=True)
+        (logs / "审稿.md").write_text(review or "（审稿会话没有输出）", encoding="utf-8")
+    except OSError:
+        pass
+    must = review.split("## 可以不改")[0]
+    items = re.findall(r"^\s*\d+[.、]", must, flags=re.M)
+    if not review or not items:
+        ctx.log("审稿", "审稿没有提出必须改的问题" if review else "审稿会话没有输出，跳过")
+        return None
+    ctx.log("审稿", f"审稿提出 {len(items)} 条必须改的问题，交给智能体修改")
+    fix = agent(job, f"{fix_prompt_head}\n\n## 审稿意见（另一个会话审的）\n\n{review}\n\n"
+                     "逐条处理「必须改」：能改的直接改；你确认审稿人说错了的（例如标签其实存在），可以不改，"
+                     "但要在说明里写理由。「可以不改」的有余力再改。改完 git add 改过的文件并 git commit。"
+                     "最后用 3～8 行中文列出：每条意见改了没有、改在哪。",
+                title=f"{title} 按审稿修改", step="按审稿修改")
+    return (f"自动审稿提出 {len(items)} 条必须改的问题，智能体已经按审稿意见改了一轮：\n\n"
+            + truncate((fix.text or "").strip(), 1500))
 
 
 # ---------------------------------------------------------------- 收尾

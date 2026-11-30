@@ -241,7 +241,12 @@
       li.className = "ev ev-" + (ev.level || "info");
       var t = document.createElement("time"); t.textContent = (ev.ts || "").slice(11, 19);
       var b = document.createElement("b"); b.textContent = ev.step || "";
-      var s = document.createElement("span"); s.textContent = ev.message || "";
+      var s;
+      if (ev.html) {        // 智能体说的话、思考：服务器已按安全规则渲染好 Markdown
+        s = document.createElement("div"); s.className = "md ev-md"; s.innerHTML = ev.html;
+      } else {
+        s = document.createElement("span"); s.textContent = ev.message || "";
+      }
       li.appendChild(t); li.appendChild(b); li.appendChild(s);
       list.appendChild(li);
       refold();

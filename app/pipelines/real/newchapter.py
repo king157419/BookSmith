@@ -14,7 +14,7 @@ from pathlib import Path
 from ..base import Ctx, Result
 from .checks import changed_files, run_checks
 from .common import check_cancel, commit_all, copy_artifact, git, task_chapter, task_params
-from .flow import (affected_chapters, warn_line, agent, build_and_fix, chapter_previews, compose_summary, fix_checks, result, start_job,
+from .flow import (affected_chapters, review_and_fix, agent, build_and_fix, chapter_previews, compose_summary, fix_checks, result, start_job,
                    task_header)
 
 SKILLS = ["booksmith-book", "booksmith-newchapter"]
@@ -104,6 +104,12 @@ class NewChapterPipeline:
             return result(job, "failed", summary, [])
 
         fix_head = (f"{head}\n\n## 已确认的大纲\n\n{outline}\n\n（正文已经写好并提交，现在只处理下面的问题，不要扩大改动范围。）")
+        review_note = review_and_fix(job, fix_prompt_head=fix_head, title=f"出新#{tid}")
+        if review_note:
+            commit_all(ctx.workdir, f"agent: 出新 #{tid} 按审稿修改（流水线补提交）")
+            chapters, full_needed = affected_chapters(ctx.workdir, job.base)
+            if not chapters and ch_hint:
+                chapters = [ch_hint]
         ch_results = build_and_fix(job, [{"chapter": c} for c in chapters], fix_prompt_head=fix_head,
                                    title=f"出新#{tid}") if chapters else []
         compile_ok = all(b.rc == 0 for b in ch_results)
@@ -145,5 +151,6 @@ class NewChapterPipeline:
                                     ("全书编译未通过", full_ok is False)) if bad]
             status_line = "❌ 需要人工处理：" + "、".join(why) + f"。改动保留在分支 `{ctx.task.get('branch')}` 上。"
         summary = compose_summary(job, title=f"出新 #{tid}：{ctx.task.get('title') or ''}",
-                                  status_line=status_line, checks=rep)
+                                  status_line=status_line, checks=rep,
+                                  extra_sections=[("自动审稿", review_note)] if review_note else None)
         return result(job, "awaiting_review" if ok else "failed", summary, arts)

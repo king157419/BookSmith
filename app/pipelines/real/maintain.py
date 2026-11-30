@@ -9,7 +9,7 @@ from __future__ import annotations
 from ..base import Ctx, Result
 from .checks import run_checks
 from .common import check_cancel, commit_all, copy_artifact, task_params
-from .flow import (affected_chapters, warn_line, agent, build_and_fix, chapter_previews, compose_summary, fix_checks, result, start_job,
+from .flow import (affected_chapters, review_and_fix, agent, build_and_fix, chapter_previews, compose_summary, fix_checks, result, start_job,
                    task_header)
 
 SKILLS = ["booksmith-book", "booksmith-maintain"]
@@ -31,8 +31,11 @@ class MaintainPipeline:
         prompt = (
             f"{head}\n\n" + WEB_HINT + "## 你要做的\n"
             "先读技能 booksmith-book，再读 booksmith-maintain，严格按 booksmith-maintain 的流程完成这个需求：\n"
-            "1. 理解需求、定位文件（grep），列出要改的位置；\n"
-            "2. 做最小改动（edit 工具局部替换，不要整文件重写）；\n"
+            "1. 理解需求、定位文件（grep），列出要改的位置；先判断是「局部修改」还是「按目录重组 / 改写一章或几节」"
+            "（见 booksmith-maintain 开头和 D 类）；\n"
+            "2. 局部修改：做最小改动（edit 工具局部替换，不要整文件重写）。"
+            "按目录重组 / 改写：照 booksmith-book 第十三节和 booksmith-maintain 的 D 类做，先写结构表，"
+            "可以重写、拆分、合并、删除文件，不要只改标题层级就把旧内容原样挂到新节下面；\n"
             "3. 用 `sh tools/build_linux.sh --chapter N` 编译每个受影响的章，有错就修（最多 3 次）。"
             "**不要运行全书编译**，全书编译和程序自检由流水线在你结束后执行；\n"
             "4. `git add <改过的文件>` 后 `git commit`（中文提交信息）；\n"
@@ -56,6 +59,10 @@ class MaintainPipeline:
             return result(job, "failed", summary, [])
 
         fix_head = f"{head}\n\n（你在前一个会话里已经按需求改过书稿并提交，现在只处理下面的问题，不要扩大改动范围。）"
+        review_note = review_and_fix(job, fix_prompt_head=fix_head, title=f"维护#{tid}")
+        if review_note:
+            commit_all(ctx.workdir, f"agent: 维护 #{tid} 按审稿修改（流水线补提交）")
+            chapters, full_needed = affected_chapters(ctx.workdir, job.base)
         ctx.log("编译", "受影响的章：" + ("、".join(f"第 {c} 章" for c in chapters) or "无（只改了前言/符号表等）"))
         ch_results = build_and_fix(job, [{"chapter": c} for c in chapters],
                                    fix_prompt_head=fix_head, title=f"维护#{tid}") if chapters else []
@@ -105,5 +112,6 @@ class MaintainPipeline:
             status_line = ("❌ 需要人工处理：" + "、".join(why) +
                            f"。改动保留在分支 `{ctx.task.get('branch')}` 上，可以手工接着改。")
         summary = compose_summary(job, title=f"维护 #{tid}：{ctx.task.get('title') or ''}",
-                                  status_line=status_line, checks=rep)
+                                  status_line=status_line, checks=rep,
+                                  extra_sections=[("自动审稿", review_note)] if review_note else None)
         return result(job, "awaiting_review" if ok else "failed", summary, arts)

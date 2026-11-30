@@ -1042,6 +1042,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     last = e["id"]
                     payload = {"id": e["id"], "ts": e["ts"], "step": e["step"],
                                "level": e["level"], "message": e["message"]}
+                    if e["level"] in MD_LEVELS:          # 智能体说的话、思考：Markdown 渲染好再发（markdown-it 不放行原始 HTML）
+                        payload["html"] = str(render_markdown(e["message"]))
                     yield f"id: {e['id']}\nevent: log\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
                 status = db.get_status(task_id)
                 # 排队时前面的任务做完，位置会变：状态没变也要重发
@@ -1210,6 +1212,7 @@ def chapter_from_text(text: str) -> int | None:
 
 
 # 旧任务的工具调用记录没有 level=tool，按前缀认出来，让「简洁」视图也能把它们折叠
+MD_LEVELS = ("say", "think")    # 这两类是模型写的文字，常带 Markdown（标题、列表、表格），要渲染
 _TOOL_PREFIX = ("读 ", "改 ", "写 ", "运行 ", "搜索 ", "列目录 ", "读技能 ", "联网检索 ", "读网页 ", "更新待办")
 
 
@@ -1220,6 +1223,8 @@ def view_event(e: dict) -> dict:
     if lv == "info" and str(e.get("message", "")).startswith(_TOOL_PREFIX):
         lv = "tool"
     e["cls"] = lv
+    if lv in MD_LEVELS:
+        e["html"] = render_markdown(str(e.get("message") or ""))
     if e.get("step") == "提交" and str(e.get("message", "")).endswith("提交了任务"):   # 旧记录：不是 git 提交
         e["step"], e["message"] = "新建", e["message"].replace("提交了任务", "新建了任务")
     return e

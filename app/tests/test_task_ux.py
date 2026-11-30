@@ -171,3 +171,14 @@ def test_opencode_asks_for_thinking():
     from pathlib import Path
     import app.pipelines.real.opencode_runner as r
     assert '"--thinking"' in Path(r.__file__).read_text(encoding="utf-8")
+
+
+def test_agent_words_render_markdown(admin_client: Client):
+    c = admin_client
+    tid = int(c.new_task().headers["location"].rsplit("/", 1)[1])
+    c.db.add_event(tid, "写作", "## 做了什么\n- 把 **12.2** 改成对比表\n\n<script>alert(1)</script>", "say")
+    c.db.add_event(tid, "写作", "先看 `02-naive.tex` 的结构", "think")
+    page = c.get(f"/tasks/{tid}").text
+    assert '<div class="md ev-md"><h2>做了什么</h2>' in page and "<strong>12.2</strong>" in page
+    assert "<script>alert(1)</script>" not in page and "&lt;script&gt;" in page
+    assert "<code>02-naive.tex</code>" in page

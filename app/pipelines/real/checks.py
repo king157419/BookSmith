@@ -172,11 +172,12 @@ class CheckReport:
     forbidden: list[str] = field(default_factory=list)    # 改了不该改的文件
     log_undefined: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    structure: list[str] = field(default_factory=list)    # 这次改动新引入的结构硬伤（导语挂在标题前等）
 
     @property
     def ok(self) -> bool:
         """没有需要智能体修的问题（内容减少不算问题）。"""
-        return not (self.bad_refs or self.bad_cites or self.forbidden)
+        return not (self.bad_refs or self.bad_cites or self.forbidden or self.structure)
 
     @property
     def blocking(self) -> bool:
@@ -193,6 +194,7 @@ class CheckReport:
             out.append("找不到标签的引用：" + "、".join(sorted(self.bad_refs)[:20]))
         if self.bad_cites:
             out.append("找不到文献条目的 \\cite：" + "、".join(sorted(self.bad_cites)[:20]))
+        out += [f"结构问题：{s}" for s in self.structure]
         out += [f"改动了不允许改的文件：{f}" for f in self.forbidden]
         return out
 
@@ -278,11 +280,58 @@ def run_checks(workdir: Path, *, allow_shrink: bool = False, build_logs: list[st
         rep.bad_cites += [c for c in cites if c not in keys]
     rep.bad_refs = sorted(set(rep.bad_refs))
     rep.bad_cites = sorted(set(rep.bad_cites))
+    # 结构：只报这次改动新引入的（master 上原来就有的不算）
+    for st, p in rep.changed:
+        if st == "D" or not _structure_target(p) or not (workdir / p).is_file():
+            continue
+        now = structure_issues((workdir / p).read_text(encoding="utf-8", errors="replace"))
+        old = structure_issues(read_at(workdir, base, p)) if st != "A" else set()
+        for issue in sorted(now - old):
+            if issue == "lead":
+                rep.structure.append(f"{p} 第一个标题之前有正文或图，编译后会接到上一小节末尾"
+                                     "（把它移到这个文件第一个标题下面，或改写成上一级的导语）")
+            elif issue == "empty-para":
+                rep.structure.append(f"{p} 有空的 \\paragraph 标题后面紧跟另一个 \\paragraph（删掉空的那个，或改成真正的小节）")
+            else:
+                rep.structure.append(f"{p} 的 \\label{{{issue.split(':', 1)[1]}}} 挂在 \\paragraph 上，"
+                                     "引用会变成上一级的编号（改用 \\subsubsection，或把标签挂到有编号的标题上）")
     for log in build_logs or []:
         r, c = undefined_in_log(log)
         rep.log_undefined += [x for x in r if x not in labels] + [x for x in c if x not in keys]
     rep.log_undefined = sorted(set(rep.log_undefined))
     return rep
+
+
+HEADING_RE = re.compile(r"\\(?:section|subsection|subsubsection|paragraph)\*?\s*[\[{]")
+PARA_LABEL_RE = re.compile(r"\\paragraph\*?\{[^{}]*\}\s*\\label\{([^}]+)\}")
+EMPTY_PARA_RE = re.compile(r"\\paragraph\*?\{[^{}]*\}\s*(?:\\label\{[^}]*\}\s*)*\\paragraph\*?\{")
+
+
+def structure_issues(text: str) -> set[str]:
+    r"""一个章节文件里的结构硬伤（只看注释以外的内容）：
+    - lead：第一个标题之前有正文（≥20 个汉字）或图——这个文件被 \input 到上一小节后面时，这些内容会接到上一小节末尾；
+    - para-label:<标签>：\label 挂在没有编号的 \paragraph 上，引用会变成上一级的编号；
+    - empty-para：空的 \paragraph 标题后面紧跟另一个 \paragraph。"""
+    t = strip_comments(text)
+    out: set[str] = set()
+    m = HEADING_RE.search(t)
+    if m:
+        pre = t[:m.start()]
+        if len(CJK_RE.findall(pre)) >= 20 or "\\begin{figure" in pre or re.search(r"\\input\{[^}]*fig", pre):
+            out.add("lead")
+    out |= {f"para-label:{x}" for x in PARA_LABEL_RE.findall(t)}
+    if EMPTY_PARA_RE.search(t):
+        out.add("empty-para")
+    return out
+
+
+def _structure_target(p: str) -> bool:
+    """只查各章的正文文件：不查 chapter.tex、章首导语 00-*、参考文献 99-*、图、notes。"""
+    parts = Path(p).parts
+    if len(parts) != 3 or parts[0] != "chapters" or not p.endswith(".tex"):
+        return False
+    name = parts[2]
+    return name != "chapter.tex" and not name.startswith(("00", "99"))
 
 
 def compile_error_digest(build_output: str, limit: int = 2500) -> str:

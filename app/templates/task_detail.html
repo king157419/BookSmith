@@ -84,7 +84,7 @@
       <ol class="events" data-events>
         {% for e in shown_events %}
         {% if loop.first or loop.previtem.step != e.step %}<li class="ev-step">{{ e.step }}</li>{% endif %}
-        <li class="ev ev-{{ e.cls }}"><time>{{ e.ts[11:19] }}</time><b>{{ e.step }}</b><span>{{ e.message }}</span></li>
+        <li class="ev ev-{{ e.cls }}"><time>{{ e.ts[11:19] }}</time><b>{{ e.step }}</b>{% if e.html %}<div class="md ev-md">{{ e.html }}</div>{% else %}<span>{{ e.message }}</span>{% endif %}</li>
         {% endfor %}
       </ol>
     </section>

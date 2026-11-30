@@ -135,6 +135,12 @@ class Worker:
         out_dir.mkdir(parents=True, exist_ok=True)
         owner = task["user_id"]
         cred = self.creds.get(owner)
+        # 新建任务时选的模型：free / free:<模型> 用 OpenCode 免费模型；mine:<模型> 用自己账号里的某个模型
+        choice = str((task.get("params") or {}).get("model") or "")
+        if choice.startswith("free"):
+            cred = None
+        elif cred and choice.startswith("mine:") and cred.get("mode") in ("copilot", "chatgpt"):
+            cred = {**cred, "model": f"{cred['provider']}/{choice[5:]}"}
         if cred and cred.get("mode") == "copilot":
             cred = self._check_copilot(owner, cred, logf)
             if cred is None:
@@ -144,19 +150,19 @@ class Worker:
         if cred:
             logf("worker", f"使用提交人自己的模型：{describe(cred)}")
         elif self.settings.pipelines == "real" and self.settings.shared_model_for != "all":
-            u = db.get_user(owner)
-            if not u or u["role"] != "admin":
-                if self.settings.member_default_model:
-                    cred = free_cred(self.settings.member_default_model)
-                    logf("worker", f"提交人没配自己的模型，使用{describe(cred)}（限时免费；不稳定时请在「我的模型」里配自己的）")
-                else:
-                    self._finish_failed(tid, "提交人还没有配置自己的模型。请先在「我的模型」里填 API Key 或登录账号，再重新提交。")
-                    return
+            # 管理员也一样：不再用服务器 .env 里的 Key（那是管理员自己掏钱），没配就用免费模型
+            free = choice[5:] if choice.startswith("free:") else self.settings.member_default_model
+            if free:
+                cred = free_cred(free)
+                logf("worker", f"使用{describe(cred)}（免费；不稳定时会自动换另一个免费模型）")
+            else:
+                self._finish_failed(tid, "提交人还没有配置自己的模型。请先在「我的模型」里填 API Key 或登录账号，再重新提交。")
+                return
         allowed = chapters.allowed_for(db, db.get_user(owner))
         if allowed is not None:
             logf("worker", "章节分工：只能改" + (chapters.label(allowed) if allowed else "公共文件（没有分到章）"))
         ctx = Ctx(task=task, workdir=workdir, out_dir=out_dir, allowed_chapters=allowed,
-                  log=lambda step, msg: logf(step, msg), cancelled=cancelled,
+                  log=lambda step, msg, level="info": logf(step, msg, level), cancelled=cancelled,
                   plan=lambda todos: logf("计划", json.dumps(todos, ensure_ascii=False), "plan"),
                   model=cred, save_model=lambda c: self.creds.save(owner, c))
 

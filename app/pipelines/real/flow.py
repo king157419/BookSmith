@@ -9,9 +9,10 @@ from pathlib import Path
 
 from ..base import Ctx, Result
 from .checks import CheckReport, compile_error_digest
-from .common import (BuildResult, Usage, build, check_cancel, deepseek_balance, head, merge_base,
+from .common import (BuildResult, Usage, build, check_cancel, head, merge_base,
                      task_chapter, task_params, truncate, write_artifact)
 from .opencode_runner import OpenCodeRunner, RunResult
+from ...render import clean_summary
 
 MAX_FIX_ROUNDS = 3
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
@@ -41,8 +42,8 @@ def start_job(ctx: Ctx, skills: list[str], permission: dict | None = None, web_s
     check_cancel(ctx)
     usage = Usage()
     runner = OpenCodeRunner(ctx, usage, permission=permission, web_search=web_search)
-    if runner.use_deepseek_balance:
-        usage.balance_before = deepseek_balance(runner.api_key)
+    # 不再查 DeepSeek 余额：余额是整把 Key 的，并行的其他调用也会算进去，看着像这个任务花的（2026-11-30 用户反馈）
+    usage.billing = (runner.cred or {}).get("mode") or "server"
     runner.prepare(skills)
     job = Job(ctx=ctx, usage=usage, runner=runner, base=merge_base(ctx.workdir), start_head=head(ctx.workdir))
     _stage_attachments(job)
@@ -248,8 +249,6 @@ def fix_checks(job: Job, rep: CheckReport, *, fix_prompt_head: str, title: str) 
 
 # ---------------------------------------------------------------- 收尾
 def finish_usage(job: Job) -> None:
-    if job.usage.balance_before is not None:
-        job.usage.balance_after = deepseek_balance(job.runner.api_key)
     if job.runner.web_search:
         job.usage.web = job.runner.websearch_stats()
         w = job.usage.web
@@ -297,29 +296,42 @@ def build_table(builds: list[BuildResult]) -> str:
 
 def compose_summary(job: Job, *, title: str, status_line: str, checks: CheckReport | None,
                     extra_sections: list[tuple[str, str]] | None = None) -> str:
-    out = [f"## {title}", "", status_line, ""]
+    """给大家看的结果说明：结论一行 + 智能体写的总结 + 用量。
+    编译表、自检明细、后续修复会话只给排查用，写进 logs/自检.md，不放进说明（2026-11-30 用户定：大家不感兴趣）。"""
+    out = [status_line, ""]
     fb = (job.ctx.task.get("feedback") or "").strip()
     if fb:
         # 打回的返工任务：把本轮要处理的意见放在最前面，审核人对照说明和 diff 看是否逐条处理了
-        out += ["## 本轮要处理的审核意见（打回时填写）", "", "\n".join("> " + x for x in fb.splitlines()), ""]
+        out += ["## 本轮要处理的意见", "", "\n".join("> " + x for x in fb.splitlines()), ""]
     if job.agent_notes:
-        out += ["## 智能体的说明", "", job.agent_notes[0], ""]
-        if len(job.agent_notes) > 1:
-            out += ["### 后续修复会话", ""] + [f"{i}. {truncate(n, 800)}" for i, n in enumerate(job.agent_notes[1:], 1)] + [""]
+        out += [clean_summary(job.agent_notes[0]), ""]
     for h, body in extra_sections or []:
         out += [f"## {h}", "", body, ""]
-    out += ["## 流水线自检（程序检查，不依赖模型自述）", "", "### 编译", "", build_table(job.builds), ""]
+    if job.warnings:
+        out += ["## 提醒", ""] + [f"- {w}" for w in job.warnings] + [""]
+    out += ["## 用量", "", job.usage.markdown(), ""]
+    _write_check_log(job, title, status_line, checks)
+    return "\n".join(out)
+
+
+def _write_check_log(job: Job, title: str, status_line: str, checks: CheckReport | None) -> None:
+    """排查用：编译表、失败摘要、程序自检、后续修复会话。只存在 logs/ 里，不进页面。"""
+    out = [f"## {title}", "", status_line, ""]
+    if len(job.agent_notes) > 1:
+        out += ["## 后续修复会话", ""] + [f"{i}. {truncate(n, 800)}" for i, n in enumerate(job.agent_notes[1:], 1)] + [""]
+    out += ["## 编译", "", build_table(job.builds), ""]
     failed = [b for b in job.builds[-6:] if b.rc != 0]
     if failed:
         b = failed[-1]
-        out += [f"<details><summary>最后一次失败的错误摘要（{b.target}）</summary>", "", "```",
-                compile_error_digest(b.output, 3000), "```", "</details>", ""]
+        out += [f"### 最后一次失败的错误摘要（{b.target}）", "", "```", compile_error_digest(b.output, 3000), "```", ""]
     if checks is not None:
-        out += ["### 内容与引用", "", checks.markdown(), ""]
-    if job.warnings:
-        out += ["### 提醒", ""] + [f"- {w}" for w in job.warnings] + [""]
-    out += ["## 用量", "", job.usage.markdown(), ""]
-    return "\n".join(out)
+        out += ["## 内容与引用", "", checks.markdown(), ""]
+    try:
+        logs = Path(job.ctx.out_dir) / "logs"
+        logs.mkdir(parents=True, exist_ok=True)
+        (logs / "自检.md").write_text("\n".join(out), encoding="utf-8")
+    except OSError:
+        pass
 
 
 def result(job: Job, status: str, summary: str, artifacts: list[dict], notes_name: str = "说明.md") -> Result:

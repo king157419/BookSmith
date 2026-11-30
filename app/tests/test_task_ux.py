@@ -84,6 +84,57 @@ def test_unzip_is_safe(tmp_path):
     assert (tmp_path / "out/textbook-writing/references/style.md").read_text() == "style"
 
 
-def test_admin_model_page_says_what_runs(admin_client: Client):
-    page = admin_client.get("/me/model").text
-    assert "不用配，已经能用" in page
+def test_admin_no_longer_uses_server_key(admin_client: Client):
+    """管理员没配模型时也用免费模型，不再花服务器 .env 里那把（管理员自己的）Key。"""
+    import dataclasses
+    c = admin_client
+    c.worker.settings = dataclasses.replace(c.worker.settings, pipelines="real", shared_model_for="admin")
+    tid = int(c.new_task().headers["location"].rsplit("/", 1)[1])
+    while c.worker.run_once():
+        pass
+    msgs = [e["message"] for e in c.db.events_after(tid, 0)]
+    assert any("免费" in m for m in msgs), msgs
+    assert "OpenCode 免费模型" in c.get("/me/model").text or "免费" in c.get("/me/model").text
+
+
+def test_model_picker(admin_client: Client):
+    c = admin_client
+    form = c.get("/tasks/new").text
+    assert 'name="model"' in form and 'value="free"' in form
+    r = c.new_task(model="free:opencode/glm-5.3-flash-free")
+    tid = int(r.headers["location"].rsplit("/", 1)[1])
+    assert c.db.get_task(tid)["params"]["model"] == "free:opencode/glm-5.3-flash-free"
+    assert "glm-5.3-flash-free" in c.get(f"/tasks/{tid}").text
+    r = c.new_task(title="另一个", model="mine:gpt-9")
+    assert r.status_code == 400 and "模型" in r.text
+
+
+def test_clean_summary_drops_noise():
+    from app.render import clean_summary
+    old = "\n".join([
+        "## 维护 #15：第 12 章", "", "✅ 改稿完成：受影响章节编译通过，程序自检通过，全书编译通过。", "",
+        "## 智能体的说明", "", "## 任务", "按目录整理第 12 章。", "",
+        "## 改了什么", "| 文件 | 改动 |", "|---|---|", "| a.tex | x |", "",
+        "## 没有改的（但相关）", "- 12.4 待写", "",
+        "## 自检结果", "- 编译通过", "", "## 待人确认 / 拿不准的地方", "- 评估放哪", "",
+        "## 提交", "`46734ea 重构`", "",
+        "## 流水线自检（程序检查，不依赖模型自述）", "", "### 编译", "| 目标 |", "",
+        "## 用量", "", "- DeepSeek 余额变化：0.81 元（8.64 → 7.83）", "- 联网检索：1 次"])
+    s = clean_summary(old)
+    for gone in ("维护 #15", "智能体的说明", "改了什么", "a.tex", "自检", "46734ea", "流水线", "余额"):
+        assert gone not in s, gone
+    for kept in ("✅ 改好了", "按目录整理第 12 章", "12.4 待写", "评估放哪", "## 用量", "联网检索"):
+        assert kept in s, kept
+    assert clean_summary(s) == s
+
+
+def test_view_modes_markup(admin_client: Client):
+    from app.main import view_event
+    assert view_event({"level": "info", "message": "读 chapters/ch1/a.tex", "step": "写作"})["cls"] == "tool"
+    assert view_event({"level": "info", "message": "开始执行", "step": "worker"})["cls"] == "info"
+    e = view_event({"level": "info", "message": "booking 提交了任务", "step": "提交"})
+    assert e["step"] == "新建" and "新建了任务" in e["message"]
+    c = admin_client
+    tid = int(c.new_task().headers["location"].rsplit("/", 1)[1])
+    page = c.get(f"/tasks/{tid}").text
+    assert 'data-view="thinking"' in page and 'data-view="verbose"' in page and "新建了任务" in page

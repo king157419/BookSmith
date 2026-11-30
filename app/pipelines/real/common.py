@@ -359,6 +359,9 @@ def truncate(s: str, n: int) -> str:
     return s if len(s) <= n else s[: n - 1] + "…"
 
 
+USD_CNY = 7.2   # 估算用的汇率，只用来给人看个大概
+
+
 @dataclass
 class Usage:
     """累计一个任务里所有 OpenCode 运行的词元与花费。"""
@@ -372,6 +375,7 @@ class Usage:
     balance_after: float | None = None
     seconds: float = 0.0
     web: dict | None = None            # 联网检索统计（OpenCodeRunner.websearch_stats()），None = 本任务不允许检索
+    billing: str = ""                  # 谁付钱：free（OpenCode 免费模型）/ key / copilot / chatgpt（提交人自己的）/ server
 
     def add(self, r) -> None:
         self.runs += 1
@@ -394,11 +398,15 @@ class Usage:
             f"- 模型调用：{self.runs} 次会话，用时 {fmt_seconds(self.seconds)}",
             f"- 词元：输入 {self.input:,}（缓存命中 {self.cache_read:,}）、输出 {self.output:,}（其中思考 {self.reasoning:,}）",
         ]
-        if spent is not None:
-            lines.append(f"- DeepSeek 余额变化：{spent:.2f} 元（{self.balance_before:.2f} → {self.balance_after:.2f}；"
-                         "余额按 0.01 元取整，并行的其他调用也会算进来）")
+        if self.billing == "free":
+            lines.append("- 费用：用的是 OpenCode 免费模型，不花钱")
+        elif self.billing in ("copilot", "chatgpt"):
+            lines.append(f"- 费用：用提交人自己的 {'Copilot' if self.billing == 'copilot' else 'ChatGPT'} 账号额度")
         elif self.cost_usd:
-            lines.append(f"- OpenCode 估算花费：约 {self.cost_usd:.4f} 美元")
+            lines.append(f"- 费用：约 {self.cost_usd * USD_CNY:.2f} 元（按模型公开价估算，记在"
+                         + ("提交人自己的 Key" if self.billing == "key" else "服务器配置的 Key") + " 上）")
+        elif spent is not None:
+            lines.append(f"- 费用：约 {spent:.2f} 元")
         w = self.web
         if w is not None:
             n = w.get("search", 0) + w.get("extract", 0)

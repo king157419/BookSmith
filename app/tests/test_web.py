@@ -191,7 +191,7 @@ def test_task_to_merge(admin_client: Client, book_repo: Path):
 
     # 审核页：说明、diff、PDF 批注查看器
     page = m.get(f"/tasks/{tid}").text
-    assert "智能体说明" in page and "改动对比" in page and f"booksmith-fake/task-{tid}.md" in page
+    assert "结果说明" in page and "改动对比" in page and f"booksmith-fake/task-{tid}.md" in page
     assert "data-pdfv" in page and "dl-add" in page
     # 附件可下载
     assert m.get(f"/tasks/{tid}/inputs/0").content == b"%PDF-1.4 fake"

@@ -61,8 +61,15 @@
 
 <div class="layout-2 task-layout{{ ' live' if active }}">
   <div class="col-main">
-    <section class="card progress-card">
-      <h2>进度</h2>
+    <section class="card progress-card" data-view-root data-view="normal">
+      <div class="card-head">
+        <h2>进度</h2>
+        <div class="seg view-seg" role="group" aria-label="显示方式" data-view-seg>
+          <button type="button" data-view="normal" class="on" title="只看关键步骤和智能体说的话，工具操作折叠起来">简洁</button>
+          <button type="button" data-view="thinking" title="再加上智能体的思考过程">思考</button>
+          <button type="button" data-view="verbose" title="每一次读文件、改文件、运行命令都展开">详细</button>
+        </div>
+      </div>
       <div class="plan" data-plan {{ 'hidden' if not plan }}>
         <h3>计划 <span class="small muted" data-plan-count>{% if plan %}{{ plan|selectattr('status', 'equalto', 'completed')|list|length }}/{{ plan|length }}{% endif %}</span></h3>
         <ol class="plan-list" data-plan-list>
@@ -77,7 +84,7 @@
       <ol class="events" data-events>
         {% for e in shown_events %}
         {% if loop.first or loop.previtem.step != e.step %}<li class="ev-step">{{ e.step }}</li>{% endif %}
-        <li class="ev ev-{{ e.level }}"><time>{{ e.ts[11:19] }}</time><b>{{ e.step }}</b><span>{{ e.message }}</span></li>
+        <li class="ev ev-{{ e.cls }}"><time>{{ e.ts[11:19] }}</time><b>{{ e.step }}</b><span>{{ e.message }}</span></li>
         {% endfor %}
       </ol>
     </section>
@@ -92,8 +99,12 @@
 
     {% if task.summary and task.status != 'awaiting_outline' %}
     <section class="card">
-      <h2>智能体说明</h2>
-      <div class="md">{{ task.summary|markdown }}</div>
+      <div class="card-head">
+        <h2>结果说明</h2>
+        {% if diff and diff.files %}<a class="btn btn-small" href="#changes">看改动（diff） <span class="add-n">+{{ diff.total_added }}</span> <span class="del-n">−{{ diff.total_removed }}</span> · {{ diff.files|length }} 个文件</a>{% endif %}
+      </div>
+      <p class="small muted">智能体做完后写给审核人的总结：做了什么、没改什么、哪里需要你拿主意。逐行改动请点右边的 diff。</p>
+      <div class="md">{{ task.summary|clean_summary|markdown }}</div>
     </section>
     {% endif %}
 
@@ -200,6 +211,7 @@
       {% if task.params %}
       <dl class="params small">
         {% if task.params.chapter is defined %}<div><dt>章节</dt><dd>第 {{ task.params.chapter }} 章</dd></div>{% endif %}
+        {% if task.params.model is defined %}<div><dt>模型</dt><dd>{{ '免费模型（自动挑）' if task.params.model == 'free' else (task.params.model.split(':', 1)[1] if ':' in task.params.model else '我的模型') }}</dd></div>{% endif %}
         {% if task.params.count is defined %}<div><dt>题目数量</dt><dd>{{ task.params.count }}</dd></div>{% endif %}
         {% if task.params.style is defined %}<div><dt>课件风格</dt><dd>{{ task.params.style }}</dd></div>{% endif %}
       </dl>

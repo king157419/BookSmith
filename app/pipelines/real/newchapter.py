@@ -139,8 +139,7 @@ class NewChapterPipeline:
 
         ok = compile_ok and not rep.blocking and full_ok is not False
         if ok:
-            status_line = "✅ 新内容已写好：章节编译通过" + ("，程序自检通过" if rep.ok else "") + \
-                          ("，全书编译通过。" if full_ok else "。") + "新画的图未经目视检查，请重点看 PDF 里的图。" + warn_line(rep)
+            status_line = "✅ 写好了，PDF 能正常生成。新画的图请在 PDF 里重点看一眼。"
         else:
             why = [w for w, bad in (("章节编译修复 3 次后仍失败", not compile_ok), ("改动了不允许改的文件", rep.blocking),
                                     ("全书编译未通过", full_ok is False)) if bad]

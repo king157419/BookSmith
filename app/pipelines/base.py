@@ -38,7 +38,7 @@ class Ctx:
     task: dict                         # tasks 表一行（含 params、outline、feedback）
     workdir: Path                      # 本任务专用的书稿 git worktree（分支 agent/<id>-<slug>）
     out_dir: Path                      # 本任务产物目录（DATA_DIR/tasks/<id>/）
-    log: Callable[[str, str], None]    # log(step, message)
+    log: Callable[..., None]           # log(step, message[, level])；level 见 OpenCodeRunner._emit
     cancelled: Callable[[], bool]
     # 提交人自己的模型（app/model_creds.py 的凭据 dict）；None 表示用服务器 .env 里的模型
     model: dict | None = None

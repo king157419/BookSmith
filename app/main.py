@@ -12,7 +12,6 @@ import asyncio
 import json
 import logging
 import mimetypes
-import os
 import re
 import secrets
 from contextlib import asynccontextmanager
@@ -31,7 +30,7 @@ from . import auth, chapters, model_creds, pipelines
 from .bookrepo import BookRepo, RepoError
 from .config import Settings, load_dotenv
 from .db import ACTIVE_STATUSES, DB, KINDS, TZ, parse_ts
-from .render import parse_diff, render_markdown
+from .render import clean_summary, parse_diff, render_markdown
 from .worker import Worker
 
 log = logging.getLogger("booksmith")
@@ -182,6 +181,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                        # 静态文件版本号：更新部署后浏览器不会用旧的 app.js / style.css
                        asset_v=str(int(max(f.stat().st_mtime for f in (APP_DIR / "static").glob("*.*")))))
     env.filters["markdown"] = render_markdown
+    env.filters["clean_summary"] = clean_summary
     env.filters["ts"] = lambda s: (s or "")[:16].replace("T", " ")
     env.filters["filesize"] = _filesize
 
@@ -242,6 +242,32 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return False
         u = db.get_user(user_id)
         return bool(u) and u["role"] != "admin" and creds.get(user_id) is None
+
+    def model_options(user_id: int) -> tuple[list[tuple[str, str]], str]:
+        """新建任务页的模型下拉框：(值, 显示名) 列表和默认值。像 Claude 一样每个任务可以选模型。"""
+        from .pipelines.real.opencode_runner import free_models
+        cred = creds.get(user_id)
+        opts: list[tuple[str, str]] = []
+        default = ""
+        if cred:
+            mode = cred.get("mode")
+            cur = cred.get("model", "").partition("/")[2]
+            if mode in ("copilot", "chatgpt"):
+                who = "我的 Copilot" if mode == "copilot" else "我的 ChatGPT"
+                names = (cred.get("available") or model_creds.COPILOT_MODELS) if mode == "copilot"                     else model_creds.CHATGPT_MODELS
+                for m in dict.fromkeys([cur, *names]):
+                    if m:
+                        opts.append((f"mine:{m}", f"{m}（{who}）"))
+                default = f"mine:{cur}"
+            else:
+                opts.append(("mine", f"{cur or cred.get('model', '')}（我的 Key，花我自己的钱）"))
+                default = "mine"
+        if settings.member_default_model:
+            opts.append(("free", "免费模型 · 自动挑能用的"))
+            for m in free_models(settings.member_default_model):
+                opts.append((f"free:{m}", f"{m.partition('/')[2] or m}（免费）"))
+            default = default or "free"
+        return opts, default
 
     def chapter_ctx(user: dict) -> dict:
         allowed = chapters.allowed_for(db, user)
@@ -515,7 +541,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return render(request, "new_task.html", {
             "form": form, "used_today": used, "quota": user["daily_quota"],
             "max_upload": _filesize(settings.max_upload_bytes), "model_missing": model_missing(user["id"]),
-            **chapter_ctx(user),
+            **chapter_ctx(user), **dict(zip(("model_opts", "model_default"), model_options(user["id"]))),
         })
 
     @app.post("/tasks/new")
@@ -524,10 +550,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         form = await read_form(request, settings.max_upload_bytes)
         values = {k: str(form.get(k, "")).strip()
                   for k in ("kind", "title", "request", "chapter", "count", "style", "pages", "sections",
-                            "annotation_ids", "confirm_dup")}
+                            "annotation_ids", "confirm_dup", "model")}
         used = db.tasks_created_today(user["id"])
+        model_opts, model_default = model_options(user["id"])
         page_ctx = {"form": values, "used_today": used, "quota": user["daily_quota"],
-                    "max_upload": _filesize(settings.max_upload_bytes), **chapter_ctx(user)}
+                    "max_upload": _filesize(settings.max_upload_bytes), **chapter_ctx(user),
+                    "model_opts": model_opts, "model_default": model_default}
 
         def fail(msg: str, code: int = 400, **extra):
             return render(request, "new_task.html", {**page_ctx, "error": msg, **extra}, code)
@@ -588,6 +616,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                             "可以在「书稿批注」里写批注，由负责人来改。", 403)
             if not allowed:
                 return fail("你还没有分到负责的章节，暂时不能提交任务。请联系管理员在「管理 → 章节分工」里给你分配。", 403)
+        if values["model"]:
+            if values["model"] not in {v for v, _ in model_opts}:
+                return fail("选的模型现在用不了，请重新选一个。")
+            params["model"] = values["model"]
         if used >= user["daily_quota"]:
             return fail(f"今天的任务额度已用完（{used}/{user['daily_quota']}），明天再来或联系管理员。", 429)
         if model_missing(user["id"]):
@@ -621,7 +653,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             params["attachments"] = atts
 
         tid = db.create_task(user_id=user["id"], kind=kind, title=title, request=req_text, params=params)
-        db.add_event(tid, "提交", f"{user['username']} 提交了任务")
+        db.add_event(tid, "新建", f"{user['username']} 新建了任务")
         ann_ids = [int(x) for x in values["annotation_ids"].split(",") if x.strip().isdigit()][:100]
         for a in db.annotations_by_ids(ann_ids):
             if a["status"] == "open":
@@ -650,7 +682,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return render(request, "task_detail.html", {
             "touched": touched,
             "plan": _json_or_none(plan_ev["message"]) if plan_ev else None,
-            "shown_events": [e for e in events if e["level"] != "plan"],
+            "shown_events": [view_event(e) for e in events if e["level"] != "plan"],
             "task": task, "artifacts": artifacts, "diff": parsed, "diff_art": diff_art,
             "pdfs": pdfs, "events": events, "parent": parent, "children": children,
             "last_event_id": events[-1]["id"] if events else 0,
@@ -676,7 +708,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "flow": {"kind": flow["kind"], "user_code": flow["user_code"],
                      "verify_url": flow["verify_url"]} if flow else None,
             "error": error, "form": form or {}, "is_admin": user["role"] == "admin",
-            "server_model": (os.environ.get("BOOKSMITH_MODEL", "").strip() or "deepseek/deepseek-flash").partition("/")[2],
             "must_configure": settings.pipelines == "real" and settings.shared_model_for != "all"
                               and not settings.member_default_model,
             "free_default": (settings.member_default_model.partition("/")[2] or settings.member_default_model)
@@ -1157,9 +1188,25 @@ def chapter_from_text(text: str) -> int | None:
     return None
 
 
+# 旧任务的工具调用记录没有 level=tool，按前缀认出来，让「简洁」视图也能把它们折叠
+_TOOL_PREFIX = ("读 ", "改 ", "写 ", "运行 ", "搜索 ", "列目录 ", "读技能 ", "联网检索 ", "读网页 ", "更新待办")
+
+
+def view_event(e: dict) -> dict:
+    """进度流水里的一条事件 → 页面显示用：cls 决定三种视图（简洁/思考/详细）里显示不显示。"""
+    e = dict(e)
+    lv = e.get("level") or "info"
+    if lv == "info" and str(e.get("message", "")).startswith(_TOOL_PREFIX):
+        lv = "tool"
+    e["cls"] = lv
+    if e.get("step") == "提交" and str(e.get("message", "")).endswith("提交了任务"):   # 旧记录：不是 git 提交
+        e["step"], e["message"] = "新建", e["message"].replace("提交了任务", "新建了任务")
+    return e
+
+
 def outcome_line(task: dict) -> str:
     """说明里第一行以 ✅ / ❌ 开头的结论（流水线写的），没有就空。用于页面顶部的"下一步"卡片。"""
-    for line in (task.get("summary") or "").splitlines():
+    for line in clean_summary(task.get("summary")).splitlines():
         line = line.strip()
         if line.startswith(("✅", "❌")):
             return line

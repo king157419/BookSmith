@@ -94,6 +94,69 @@
     });
   }
 
+  // ---------- 任务详情：进度的三种显示方式（照 Claude Desktop：简洁 / 思考 / 详细） ----------
+  // 简洁：工具操作（读、改、运行……）和思考都收起来，连续的一串折成一行「N 个操作」，点开看；
+  // 思考：再显示智能体的思考；详细：全部展开。选择记在浏览器里。
+  var viewRoot = $("[data-view-root]");
+  var refold = function () {};
+  if (viewRoot) {
+    var evList = $("[data-events]", viewRoot);
+    var hiddenIn = function (li, view) {
+      if (li.classList.contains("shown")) return false;
+      if (view === "verbose") return false;
+      if (li.classList.contains("ev-tool")) return true;
+      return view === "normal" && li.classList.contains("ev-think");
+    };
+    refold = function () {
+      var view = viewRoot.getAttribute("data-view");
+      $all("li.ev-fold", evList).forEach(function (x) { x.remove(); });
+      var run = [];
+      var flush = function () {
+        if (!run.length) return;
+        var tools = run.filter(function (x) { return x.classList.contains("ev-tool"); }).length;
+        var thinks = run.length - tools;
+        var f = document.createElement("li");
+        f.className = "ev-fold";
+        var b = document.createElement("button");
+        b.type = "button";
+        b.textContent = "▸ " + [tools ? tools + " 个操作" : "", thinks ? thinks + " 段思考" : ""].filter(Boolean).join("、");
+        var items = run.slice();
+        b.addEventListener("click", function () {
+          items.forEach(function (x) { x.classList.add("shown"); });
+          f.remove();
+        });
+        f.appendChild(b);
+        evList.insertBefore(f, items[0]);
+        run = [];
+      };
+      Array.prototype.forEach.call(evList.children, function (li) {
+        if (li.classList.contains("ev") && hiddenIn(li, view)) run.push(li);
+        else if (!li.classList.contains("ev-fold")) flush();
+      });
+      flush();
+    };
+    var setView = function (view) {
+      viewRoot.setAttribute("data-view", view);
+      $all("[data-view-seg] button", viewRoot).forEach(function (b) {
+        var on = b.getAttribute("data-view") === view;
+        b.classList.toggle("on", on);
+        b.setAttribute("aria-pressed", on ? "true" : "false");
+      });
+      $all("li.ev.shown", evList).forEach(function (x) { x.classList.remove("shown"); });
+      refold();
+    };
+    var saved = "normal";
+    try { saved = localStorage.getItem("booksmith-view") || "normal"; } catch (e) {}
+    $all("[data-view-seg] button", viewRoot).forEach(function (b) {
+      b.addEventListener("click", function () {
+        var v = b.getAttribute("data-view");
+        try { localStorage.setItem("booksmith-view", v); } catch (e) {}
+        setView(v);
+      });
+    });
+    setView(["normal", "thinking", "verbose"].indexOf(saved) >= 0 ? saved : "normal");
+  }
+
   // ---------- 任务详情：SSE 实时进度 ----------
   var live = $("[data-task-live]");
   if (live && window.EventSource) {
@@ -143,6 +206,7 @@
       var s = document.createElement("span"); s.textContent = ev.message || "";
       li.appendChild(t); li.appendChild(b); li.appendChild(s);
       list.appendChild(li);
+      refold();
       list.scrollTop = list.scrollHeight;
       if (stepEl) stepEl.textContent = (ev.step ? ev.step + "：" : "") + (ev.message || "");
     };

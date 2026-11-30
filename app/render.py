@@ -16,6 +16,45 @@ def render_markdown(text: str | None) -> Markup:
     return Markup(_md.render(text or ""))
 
 
+# 结果说明里不给大家看的段落（2026-11-30 用户定）：逐文件改动清单（看 diff 就行）、自检过程、commit hash、
+# 后续修复会话。标题里含这些词的整段去掉（到下一个同级或更高级标题为止）。
+_DROP_SECTION = re.compile(r"自检|流水线|^提交$|改了什么|改动文件|新增/改动的文件|^编译$|后续修复会话|内容与引用")
+_OLD_TITLE = re.compile(r"^## \S+ #\d+：")          # 旧格式开头的「## 维护 #15：标题」
+_HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*$")
+
+
+def clean_summary(text: str | None) -> str:
+    """把结果说明整理成给人看的样子：去掉重复标题、「智能体的说明」小标题、文件清单、自检、提交等段落，
+    去掉 DeepSeek 余额那一行。新旧格式都适用，可以重复调用。"""
+    out: list[str] = []
+    skip_level = 0
+    in_code = False
+    for line in (text or "").splitlines():
+        if line.lstrip().startswith("```"):
+            in_code = not in_code
+        m = None if in_code else _HEADING.match(line)
+        if m:
+            level, title = len(m.group(1)), m.group(2)
+            if skip_level and level > skip_level:
+                continue
+            skip_level = 0
+            if _OLD_TITLE.match(line) or title in ("智能体的说明", "智能体说明"):
+                continue
+            if _DROP_SECTION.search(title):
+                skip_level = level
+                continue
+        elif skip_level:
+            continue
+        if not in_code:
+            s = line.strip()
+            if s.startswith("⚠ 自检提醒") or "余额变化" in s:
+                continue
+            if s.startswith("✅") and ("自检" in s or "编译通过" in s):
+                line = "✅ 写好了，PDF 能正常生成。" if "新内容" in s else "✅ 改好了，PDF 能正常生成。"
+        out.append(line)
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip()
+
+
 @dataclass
 class DiffLine:
     kind: str      # add | del | ctx | hunk | meta

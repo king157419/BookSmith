@@ -5,7 +5,7 @@
 <div class="page-head">
   <div>
     <h1>我的模型</h1>
-    <p class="muted">你提交的任务（包括打回重做）都用这里配的模型，费用记在你自己的账上。三种方式选一种就行；不配也能先用免费模型。</p>
+    <p class="muted">这里配的是「我的模型」，费用记在你自己的账上。新建任务时，在「提交任务」按钮旁边选用它，或者选免费模型。三种方式选一种就行；不配也能用免费模型。</p>
   </div>
 </div>
 {{ form_error(error) }}
@@ -40,9 +40,6 @@
     <form method="post" action="{{ base }}/me/model/delete" class="inline" data-confirm="删除这份配置，确定吗？">
       {{ csrf_field() }}<button class="btn btn-danger-ghost" type="submit">删除这份配置</button>
     </form>
-  {% elif is_admin %}
-    <p><b>不用配，已经能用：服务器默认模型 {{ server_model }}</b></p>
-    <p class="small muted">你是管理员，没配时用服务器 .env 里那把 DeepSeek Key 跑 {{ server_model }}，费用记在这把 Key 上（一个任务通常几毛钱）。OpenCode 的免费模型只给没配模型的同学兜底，它不稳定，所以管理员不用它。下面三种方式只在你想改用自己的 Key 或账号额度时才需要。</p>
   {% elif free_default %}
     <p><b>还没配，先用免费模型：OpenCode 自带的 {{ free_default }}</b></p>
     <p class="small muted">不用 Key、不花钱，可以直接提交任务。它是 OpenCode 限时免费提供的，大家共用一个出口，人多时可能变慢或被限流，哪天也可能停止免费。遇到这些情况，在下面配一个自己的模型就行。</p>

@@ -323,6 +323,13 @@ class OpenCodeRunner:
                         for x in log]}
 
     # ------------------------------------------------------------ 事件 → 进度
+    def _emit(self, step: str, msg: str, level: str) -> None:
+        """带类别写进度：tool=工具调用，say=模型说的话，think=模型的思考。网页按「简洁/思考/详细」三种视图筛选。"""
+        try:
+            self.ctx.log(step, msg, level)
+        except TypeError:                     # 老的 log 回调只收两个参数
+            self.ctx.log(step, msg)
+
     def _describe_tool(self, part: dict, step: str) -> None:
         tool = part.get("tool", "?")
         st = part.get("state", {}) or {}
@@ -368,7 +375,7 @@ class OpenCodeRunner:
         if status == "error":
             err = truncate(str(st.get("error", "")), 160)
             msg += f" —— 未执行：{err}"
-        self.ctx.log(step, mask(msg))
+        self._emit(step, mask(msg), "tool")
 
     # ------------------------------------------------------------ 单次运行
     def _run_once(self, prompt: str, title: str, files: list[Path], step: str, env: dict) -> RunResult:
@@ -443,6 +450,11 @@ class OpenCodeRunner:
                 cur_texts[part.get("id", "")] = txt
                 if txt.strip():
                     res.all_text.append(txt)
+                    self._emit(step, truncate(txt.strip(), 800), "say")
+            elif t == "reasoning":
+                txt = mask(part.get("text") or "").strip()
+                if txt:
+                    self._emit(step, truncate(txt, 600), "think")
             elif t == "step_finish":
                 tk = part.get("tokens") or {}
                 tokens["input"] += int(tk.get("input") or 0)

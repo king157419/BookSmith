@@ -93,8 +93,7 @@ class MaintainPipeline:
 
         ok = compile_ok and not rep.blocking and full_ok is not False
         if ok:
-            status_line = "✅ 改稿完成：受影响章节编译通过" + ("，程序自检通过" if rep.ok else "") + \
-                          ("，全书编译通过。" if full_ok else "。") + warn_line(rep)
+            status_line = "✅ 改好了，PDF 能正常生成。"
         else:
             why = []
             if not compile_ok:

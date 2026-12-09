@@ -26,9 +26,11 @@ import os
 import re
 import stat
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
+from contextlib import contextmanager
 from pathlib import Path
 
 API = "https://api.tavily.com"
@@ -84,13 +86,63 @@ def _load_state() -> dict:
 
 def _save_state(s: dict) -> None:
     p = _state_path()
-    tmp = p.with_suffix(".tmp")
+    tmp = p.with_name(f"{p.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     tmp.write_text(json.dumps(s, ensure_ascii=False), encoding="utf-8")
     os.replace(tmp, p)
 
 
+@contextmanager
+def _state_lock():
+    """读-改-写 websearch.json 时加文件锁：模型可能并行调用好几次，不加锁会超过次数上限。
+    Linux（容器）用 flock；Windows（本机测试）用 msvcrt.locking。锁不上就等，最多约 30 秒后照常执行。"""
+    p = state_dir() / "websearch.lock"
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        fh = open(p, "a+b")
+    except OSError:
+        yield
+        return
+    locked = False
+    try:
+        try:
+            import fcntl
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+            locked = True
+        except ImportError:
+            import msvcrt
+            fh.seek(0)
+            for _ in range(300):
+                try:
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                    locked = True
+                    break
+                except OSError:
+                    time.sleep(0.1)
+        except OSError:
+            pass
+        yield
+    finally:
+        if locked:
+            try:
+                try:
+                    import fcntl
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                except ImportError:
+                    import msvcrt
+                    fh.seek(0)
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+            except OSError:
+                pass
+        fh.close()
+
+
 def reserve(kind: str, target: str) -> int:
     """占一次额度并登记；返回这次调用在记录里的序号。超过上限抛错。"""
+    with _state_lock():
+        return _reserve_locked(kind, target)
+
+
+def _reserve_locked(kind: str, target: str) -> int:
     s = _load_state()
     try:
         limit = int(s.get("limit") or 0)
@@ -113,13 +165,14 @@ def reserve(kind: str, target: str) -> int:
 
 
 def mark(idx: int, ok: bool, n: int = 0) -> None:
-    s = _load_state()
-    try:
-        s["log"][idx]["ok"] = ok
-        s["log"][idx]["n"] = n
-        _save_state(s)
-    except (KeyError, IndexError, TypeError, OSError):
-        pass
+    with _state_lock():
+        s = _load_state()
+        try:
+            s["log"][idx]["ok"] = ok
+            s["log"][idx]["n"] = n
+            _save_state(s)
+        except (KeyError, IndexError, TypeError, OSError):
+            pass
 
 
 # ---------------------------------------------------------------- HTTP

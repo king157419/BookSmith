@@ -10,7 +10,9 @@ worker 负责的事（流水线不用管）：
 - 运行结束后把 worktree 里没提交的改动自动提交一次；
 - status 为 awaiting_review 时，生成相对 master 的 `changes.diff` 产物（流水线不必自己出 diff）；
 - 把 Result.artifacts 里不在 out_dir 下的文件复制进 out_dir 再登记；
-- 捕获异常（记为 failed）、处理取消、合并后清理 worktree。
+- 捕获异常（记为 failed）、处理取消、合并后清理 worktree；
+- 整个任务的总时限（ctx.deadline，到点 ctx.cancelled() 变真，记为失败、保留分支）；
+- 续做的子任务开工前把最新主干合进分支（冲突说明放在 task["merge_note"]，task_header 会带上）。
 
 流水线要做的事：
 - 在 ctx.workdir 里改书稿并 git 提交（可用 `app.bookrepo.BookRepo.commit_all`）；
@@ -49,6 +51,11 @@ class Ctx:
     # 智能体的计划（OpenCode 的 todowrite）：[{"content": "…", "status": "pending|in_progress|completed|cancelled"}]，
     # 网页任务页顶部实时显示成勾选清单
     plan: Callable[[list[dict]], None] | None = None
+    # 整个任务的截止时间（time.time() 秒）；None 表示不限。到点后 ctx.cancelled() 返回真，
+    # 正在跑的编译/智能体被杀掉；快到点时 OpenCodeRunner 不再开新会话（抛 TaskTimedOut）
+    deadline: float | None = None
+    # True：没有提交人自己的模型时绝不回退到服务器 .env 里的 Key（worker 总是设 True）
+    forbid_server_model: bool = False
 
 
 @dataclass
@@ -68,6 +75,10 @@ class Pipeline(Protocol):
 
 class PipelineCancelled(Exception):
     """流水线发现 ctx.cancelled() 为真时可以抛这个异常，worker 会把任务记为已取消。"""
+
+
+class TaskTimedOut(PipelineCancelled):
+    """整个任务到了总时限（或剩下的时间不够再开一个智能体会话）。worker 记为失败、保留分支。"""
 
 
 # ---------------- 注册表 ----------------

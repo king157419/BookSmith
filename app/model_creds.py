@@ -19,6 +19,7 @@ import http.client
 import ipaddress
 import json
 import os
+import secrets
 import socket
 import ssl
 import threading
@@ -77,21 +78,69 @@ class CredStore:
 
     def save(self, user_id: int, cred: dict) -> None:
         with self._lock:
-            self.root.mkdir(parents=True, exist_ok=True)
-            try:
-                os.chmod(self.root, 0o700)
-            except OSError:
-                pass
-            p = self._path(user_id)
-            tmp = p.with_suffix(".tmp")
-            fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            self._write(user_id, cred)
+
+    def _write(self, user_id: int, cred: dict) -> None:
+        self.root.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(self.root, 0o700)
+        except OSError:
+            pass
+        p = self._path(user_id)
+        # 临时文件名带随机后缀：可能有不止一个 CredStore 实例同时写（各自的锁互不相干）
+        tmp = p.with_name(f"{p.name}.{secrets.token_hex(6)}.tmp")
+        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
                 json.dump({**cred, "updated_at": int(time.time())}, fh, ensure_ascii=False)
             os.replace(tmp, p)
+        except BaseException:
             try:
-                os.chmod(p, 0o600)
+                tmp.unlink()
             except OSError:
                 pass
+            raise
+        try:
+            os.chmod(p, 0o600)
+        except OSError:
+            pass
+
+    @staticmethod
+    def same_login(a: dict | None, b: dict | None) -> bool:
+        """两份凭据是不是同一种登录方式、同一服务商、同一账号（不比模型和令牌）。"""
+        if not a or not b:
+            return False
+        if a.get("mode") != b.get("mode") or a.get("provider") != b.get("provider"):
+            return False
+        if (a.get("account") or "") != (b.get("account") or ""):
+            return False
+        aid, bid = (a.get("auth") or {}).get("accountId"), (b.get("auth") or {}).get("accountId")
+        return not (aid and bid and aid != bid)
+
+    def update_if_same(self, user_id: int, ref: dict, fields: dict | None = None, *,
+                       auth: dict | None = None, expect_refresh: str | None = None) -> bool:
+        """后台任务回存用：重新读当前文件，只有登录方式、服务商、账号都没变才写；文件不在了就放弃。
+        fields：要改的顶层字段（如 available）；auth：只更新其中的令牌字段（refresh / access / expires），
+        不动模型。expect_refresh 给了时，当前文件里的 refresh 必须还是它（期间用户重新登录过就不覆盖）。
+        返回是否写入。"""
+        with self._lock:
+            cur = self.get(user_id)
+            if cur is None or not self.same_login(cur, ref):
+                return False
+            new = dict(cur)
+            new.pop("updated_at", None)
+            if auth:
+                old_auth = dict(cur.get("auth") or {})
+                if expect_refresh is not None and old_auth.get("refresh") != expect_refresh:
+                    return False
+                for k in ("refresh", "access", "expires"):
+                    if k in auth:
+                        old_auth[k] = auth[k]
+                new["auth"] = old_auth
+            for k, v in (fields or {}).items():
+                new[k] = v
+            self._write(user_id, new)
+            return True
 
     def delete(self, user_id: int) -> None:
         with self._lock:

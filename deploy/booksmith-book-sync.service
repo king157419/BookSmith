@@ -1,9 +1,10 @@
+# 示例：把 <你的用户名> 换成树莓派上的用户，<BookSmith 项目目录> 换成项目的绝对路径（一般是这个用户家目录下的 BookSmith）。
 [Unit]
 Description=BookSmith: sync book repo with GitHub (fast-forward only)
 After=network-online.target
 
 [Service]
 Type=oneshot
-User=king
+User=<你的用户名>
 Environment=GIT_SSH_COMMAND=ssh -o BatchMode=yes
-ExecStart=/bin/sh /home/king/BookSmith/deploy/sync_book.sh
+ExecStart=/bin/sh <BookSmith 项目目录>/deploy/sync_book.sh

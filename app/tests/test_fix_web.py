@@ -567,16 +567,18 @@ def test_deploy_dir_has_no_real_addresses():
     deploy = Path(main.__file__).resolve().parents[1] / "deploy"
     ip = re.compile(r"\b(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\b")
     for f in deploy.iterdir():
-        # 书稿同步那几个文件归后台流水线那边改，这里不查
-        if not f.is_file() or f.name.startswith(("booksmith-book-sync", "sync_book", "书稿同步")):
+        if not f.is_file():
             continue
         text = f.read_text(encoding="utf-8", errors="replace")
         for mt in ip.finditer(text):
             a = tuple(int(x) for x in mt.groups())
             assert a[0] in (0, 127) or a[:2] in ((192, 0), (198, 51), (203, 0)), f"{f.name}: {mt.group(0)}"
         assert "/home/" not in text, f.name                          # 不暴露真实用户名
-        assert not re.search(r"\.ssh/(?!booksmith_tunnel\b|authorized_keys\b)\w", text), f.name   # 不暴露别的私钥文件名
+        # 不暴露别的私钥文件名（booksmith_book_deploy 是书稿同步用的部署密钥，config 是 ssh 配置文件）
+        assert not re.search(r"\.ssh/(?!booksmith_tunnel\b|booksmith_book_deploy\b|authorized_keys\b|config\b)\w",
+                             text), f.name
         for host in re.findall(r"\b[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.(?:com|cn|me|net|org|io|top)\b", text):
-            assert host.endswith("example.com") or host == "letsencrypt.org", f"{f.name}: {host}"
-    compose = (deploy / "compose.yaml").read_text(encoding="utf-8")
+            assert (host.endswith("example.com") or host == "letsencrypt.org"
+                    or host in ("github.com", "ssh.github.com")), f"{f.name}: {host}"
+    compose =(deploy / "compose.yaml").read_text(encoding="utf-8")
     assert "FORWARDED_ALLOW_IPS" in compose and "X-Forwarded-For" in compose

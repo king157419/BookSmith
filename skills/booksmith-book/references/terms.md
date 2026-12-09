@@ -14,7 +14,7 @@
 | 智能体（Agent） | 代理（作为 Agent 的译名） | 第 6 章起以"智能体"为主；Coding Agent、Agentic RAG、Agentic AI 保留英文 |
 | KV 缓存（正文）、KV Cache（术语表英文栏） | 键值缓存（只在术语表中文栏出现） | KV = Key-Value；负责章节是第 10 章 |
 | 幻觉 | 虚构、胡说 | 负责章节第 2 章（`c2:subsec:hallucination`） |
-| 致谢中称"雷州老师" | — | 不要改致谢段 |
+| 致谢段里对老师的称呼保持原样 | — | 不要改致谢段 |
 | MCP（Model Context Protocol，模型上下文协议）、A2A（Agent2Agent） | — | 第 7 章负责协议细节；规范措辞里 SHOULD 译"建议"，MUST 译"必须"（别把 SHOULD 写成"要求"） |
 
 ## 二、惯例

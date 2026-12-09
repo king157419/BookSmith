@@ -6,7 +6,9 @@
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
+import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -31,7 +33,13 @@ CREATE TABLE IF NOT EXISTS users(
     pw_hash TEXT NOT NULL,
     role TEXT NOT NULL CHECK(role IN ('admin','member')),
     daily_quota INTEGER NOT NULL DEFAULT 10,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    session_ver INTEGER NOT NULL DEFAULT 0,
+    disabled INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS revoked_sessions(
+    sid TEXT PRIMARY KEY,
+    expires_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS invites(
     code TEXT PRIMARY KEY,
@@ -100,6 +108,28 @@ CREATE TABLE IF NOT EXISTS chapter_owners(
 """
 
 
+def valid_rects(rects) -> list | None:
+    """批注框：[[x, y, w, h], ...]，都是相对页面宽高的比例。
+    每个数都要是有限数，x、y 在 0～1，w、h 大于 0 且不超过 1；有一个不对就返回 None。"""
+    if not isinstance(rects, list) or len(rects) > 200:
+        return None
+    out = []
+    for r in rects:
+        if not isinstance(r, list) or len(r) != 4:
+            return None
+        if any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in r):
+            return None
+        x, y, w, h = (float(v) for v in r)
+        if not (0 <= x <= 1 and 0 <= y <= 1 and 0 < w <= 1 and 0 < h <= 1):
+            return None
+        out.append([round(x, 5), round(y, 5), round(w, 5), round(h, 5)])
+    return out
+
+
+class UsernameTaken(Exception):
+    """用户名已被占用（UNIQUE 冲突，包括两个人同时注册同一个名字）。"""
+
+
 def now() -> str:
     return datetime.now(TZ).isoformat(timespec="seconds")
 
@@ -155,6 +185,17 @@ class DB:
         with self.conn() as c:
             c.execute("PRAGMA journal_mode=WAL")
             c.executescript(SCHEMA)
+            self._migrate(c)
+
+    @staticmethod
+    def _migrate(c: sqlite3.Connection) -> None:
+        """给已有数据库补新列。只加列、带默认值，可以重复执行；老数据原样保留。"""
+        cols = {r[1] for r in c.execute("PRAGMA table_info(users)").fetchall()}
+        if "session_ver" not in cols:
+            # 默认 0：已有的登录凭证（没有 sv，按 0 算）继续有效，不会把大家踢下线
+            c.execute("ALTER TABLE users ADD COLUMN session_ver INTEGER NOT NULL DEFAULT 0")
+        if "disabled" not in cols:
+            c.execute("ALTER TABLE users ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0")
 
     # ---------------- users ----------------
     def count_users(self) -> int:
@@ -162,16 +203,47 @@ class DB:
             return c.execute("SELECT COUNT(*) FROM users").fetchone()[0]
 
     def count_admins(self) -> int:
+        """能用的管理员个数（停用的不算）。"""
         with self.conn() as c:
-            return c.execute("SELECT COUNT(*) FROM users WHERE role='admin'").fetchone()[0]
+            return c.execute("SELECT COUNT(*) FROM users WHERE role='admin' AND disabled=0").fetchone()[0]
 
     def create_user(self, username: str, pw_hash: str, role: str, daily_quota: int = 10) -> int:
+        """用户名已存在（含并发注册撞名）抛 UsernameTaken。"""
+        try:
+            with self.conn() as c:
+                cur = c.execute(
+                    "INSERT INTO users(username,pw_hash,role,daily_quota,created_at) VALUES(?,?,?,?,?)",
+                    (username, pw_hash, role, daily_quota, now()),
+                )
+                return int(cur.lastrowid)
+        except sqlite3.IntegrityError as e:
+            raise UsernameTaken(username) from e
+
+    def set_password(self, user_id: int, pw_hash: str) -> int:
+        """改密码并让这个用户所有已登录的设备失效。返回新的 session_ver。"""
         with self.conn() as c:
-            cur = c.execute(
-                "INSERT INTO users(username,pw_hash,role,daily_quota,created_at) VALUES(?,?,?,?,?)",
-                (username, pw_hash, role, daily_quota, now()),
-            )
-            return int(cur.lastrowid)
+            c.execute("UPDATE users SET pw_hash=?, session_ver=session_ver+1 WHERE id=?", (pw_hash, user_id))
+            return c.execute("SELECT session_ver FROM users WHERE id=?", (user_id,)).fetchone()[0]
+
+    def bump_session_ver(self, user_id: int) -> None:
+        """让这个用户所有已登录的设备失效。"""
+        with self.conn() as c:
+            c.execute("UPDATE users SET session_ver=session_ver+1 WHERE id=?", (user_id,))
+
+    def set_disabled(self, user_id: int, disabled: bool) -> None:
+        with self.conn() as c:
+            c.execute("UPDATE users SET disabled=?, session_ver=session_ver+1 WHERE id=?",
+                      (1 if disabled else 0, user_id))
+
+    def revoke_session(self, sid: str, expires_at: int) -> None:
+        """退出登录：记下这次登录的 sid，到它本来过期的时间为止都不认。顺手清掉已过期的记录。"""
+        with self.conn() as c:
+            c.execute("DELETE FROM revoked_sessions WHERE expires_at<?", (int(time.time()),))
+            c.execute("INSERT OR REPLACE INTO revoked_sessions(sid,expires_at) VALUES(?,?)", (sid, expires_at))
+
+    def session_revoked(self, sid: str) -> bool:
+        with self.conn() as c:
+            return c.execute("SELECT 1 FROM revoked_sessions WHERE sid=?", (sid,)).fetchone() is not None
 
     def get_user(self, user_id: int) -> dict | None:
         with self.conn() as c:
@@ -239,7 +311,7 @@ class DB:
             return cur.rowcount > 0
 
     def register_with_invite(self, code: str, username: str, pw_hash: str, daily_quota: int) -> int | None:
-        """原子地消耗邀请码并建用户；邀请码无效/已用/过期返回 None。"""
+        """原子地消耗邀请码并建用户；邀请码无效/已用/过期返回 None；用户名已被占用抛 UsernameTaken。"""
         with self.conn() as c:
             c.execute("BEGIN IMMEDIATE")
             inv = c.execute("SELECT * FROM invites WHERE code=?", (code,)).fetchone()
@@ -248,10 +320,14 @@ class DB:
             exp = parse_ts(inv["expires_at"])
             if exp is not None and exp < datetime.now(TZ):
                 return None
-            cur = c.execute(
-                "INSERT INTO users(username,pw_hash,role,daily_quota,created_at) VALUES(?,?,?,?,?)",
-                (username, pw_hash, inv["role"], daily_quota, now()),
-            )
+            try:
+                cur = c.execute(
+                    "INSERT INTO users(username,pw_hash,role,daily_quota,created_at) VALUES(?,?,?,?,?)",
+                    (username, pw_hash, inv["role"], daily_quota, now()),
+                )
+            except sqlite3.IntegrityError as e:
+                # 抛出去让 conn() 回滚，邀请码不会被白白用掉
+                raise UsernameTaken(username) from e
             uid = int(cur.lastrowid)
             c.execute("UPDATE invites SET used_by=? WHERE code=?", (uid, code))
             return uid
@@ -431,9 +507,11 @@ class DB:
         for r in rows:
             d = dict(r)
             try:
-                d["rects"] = json.loads(d.pop("rects_json") or "[]")
+                rects = valid_rects(json.loads(d.pop("rects_json") or "[]"))
             except ValueError:
-                d["rects"] = []
+                rects = None
+            # 旧版本写进来的坏坐标（NaN、Infinity、越界）：当作没有框，不能让整个列表接口报错
+            d["rects"] = rects if rects is not None else []
             out.append(d)
         return out
 
@@ -453,12 +531,26 @@ class DB:
         """旧版本全书 PDF 上还没处理的批注（页码可能已经变了）。"""
         return self._annotation_rows("a.name='全书.pdf' AND n.artifact_id<>? AND n.status='open'", (artifact_id,))
 
-    def update_annotation(self, ann_id: int, *, status: str | None = None, used_in_task: int | None = None) -> None:
+    def update_annotation(self, ann_id: int, *, status: str | None = None, used_in_task: int | None = None,
+                          expect_status: str | tuple[str, ...] | None = None) -> bool:
+        """给了 expect_status 时只在当前状态匹配时才改（防止把「已转任务」的批注改回去）。"""
+        where, extra = "id=?", []
+        if expect_status is not None:
+            exp = (expect_status,) if isinstance(expect_status, str) else tuple(expect_status)
+            where += f" AND status IN ({','.join('?' * len(exp))})"
+            extra = list(exp)
+        sets, args = [], []
+        if status is not None:
+            sets.append("status=?")
+            args.append(status)
+        if used_in_task is not None:
+            sets.append("used_in_task=?")
+            args.append(used_in_task)
+        if not sets:
+            return False
         with self.conn() as c:
-            if status is not None:
-                c.execute("UPDATE annotations SET status=? WHERE id=?", (status, ann_id))
-            if used_in_task is not None:
-                c.execute("UPDATE annotations SET used_in_task=? WHERE id=?", (used_in_task, ann_id))
+            return c.execute(f"UPDATE annotations SET {', '.join(sets)} WHERE {where}",
+                             [*args, ann_id, *extra]).rowcount > 0
 
     def delete_annotation(self, ann_id: int) -> None:
         with self.conn() as c:

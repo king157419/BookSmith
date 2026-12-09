@@ -267,7 +267,7 @@ details.card[open] > summary::before { content: "▾ "; }
 .badge { display: inline-block; padding: .12rem .6rem; border-radius: 99px; font-size: .78rem; font-weight: 600; white-space: nowrap; background: var(--surface-2); color: var(--ink-2); border: 1px solid var(--line); }
 .badge-queued { background: var(--surface-2); color: var(--ink-2); }
 .badge-running { background: var(--accent-soft); color: var(--accent); border-color: transparent; }
-.badge-awaiting_outline, .badge-awaiting_review { background: var(--warn-soft); color: var(--warn); border-color: transparent; }
+.badge-awaiting_outline, .badge-awaiting_review, .badge-merging { background: var(--warn-soft); color: var(--warn); border-color: transparent; }
 .badge-merged { background: var(--ok-soft); color: var(--ok); border-color: transparent; }
 .badge-failed { background: var(--err-soft); color: var(--err); border-color: transparent; }
 .badge-rejected, .badge-cancelled { background: var(--surface-2); color: var(--muted); }
@@ -377,6 +377,9 @@ table.diff td { padding: 0 .8rem; white-space: pre; tab-size: 4; }
 .new-code { background: var(--accent-soft); border-radius: 10px; padding: .8rem 1rem; margin-bottom: 1rem; display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; }
 .new-code p { flex-basis: 100%; margin: 0; }
 .big-code { font-family: var(--mono); font-size: 1.25rem; font-weight: 700; letter-spacing: .06em; color: var(--accent); user-select: all; }
+.narrow-card { max-width: 32rem; }
+.temp-pw { background: var(--warn-soft); }
+.user-off td { color: var(--muted); }
 
 /* ---------- 移动端 ---------- */
 @media (max-width: 860px) {

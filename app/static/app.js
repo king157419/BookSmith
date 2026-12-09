@@ -4,7 +4,7 @@
 
   var STATUS_LABELS = {
     queued: "排队中", running: "进行中", awaiting_outline: "待确认大纲",
-    awaiting_review: "待审核", merged: "已合并", rejected: "已打回",
+    awaiting_review: "待审核", merging: "合并中", merged: "已合并", rejected: "已打回",
     failed: "失败", cancelled: "已取消"
   };
   var ACTIVE = { queued: true, running: true };
@@ -271,6 +271,11 @@
       es.addEventListener("log", function (m) { try { addEvent(JSON.parse(m.data)); } catch (e) {} });
       es.addEventListener("status", function (m) {
         try { setStatus(JSON.parse(m.data)); } catch (e) {}
+      });
+      // 服务器到了单条连接的最长时长会发 reconnect 再断开：马上重连，从最后收到的那条接着推
+      es.addEventListener("reconnect", function () {
+        es.close();
+        if (!finished) connect();
       });
       es.addEventListener("done", function (m) {
         finished = true;

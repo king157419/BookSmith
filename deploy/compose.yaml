@@ -12,7 +12,7 @@
 #   docker compose -f deploy/compose.yaml up -d
 #   docker compose -f deploy/compose.yaml logs -f        # 首次启动看 setup token
 #
-# 端口只绑 127.0.0.1:8100，外网访问走 SSH 反向隧道 + 入口服务器 nginx（见 入口服务器.md）。
+# 端口只绑 127.0.0.1:8100，外网访问走 SSH 反向隧道 + 入口服务器上的 Caddy 或 nginx（见 入口服务器.md）。
 # 容器里不挂 SSH 私钥、代理配置等与任务无关的文件。
 
 services:
@@ -33,6 +33,11 @@ services:
       BOOKSMITH_SLIDES_TEMPLATE: shu
       PORT: "8100"
       HOST: 0.0.0.0
+      # 信任所有来源的 X-Forwarded-* 头：请求经隧道进容器时，对端是 docker 网关地址而不是 127.0.0.1，
+      # 只信任 127.0.0.1 的话 X-Forwarded-Proto 不被认，登录凭证的 Secure 标记和 https 跳转会坏。
+      # 端口只绑树莓派本机，外面直接连不进来，所以这样是安全的。
+      # 注意：信任 "*" 时 uvicorn 的 request.client 取的是 X-Forwarded-For 最左边（访客可伪造）的值，
+      # 所以登录限速不用它，而是应用自己取 X-Forwarded-For 的最后一个值（入口代理写的，见 app/main.py client_ip）。
       FORWARDED_ALLOW_IPS: "*"
       TZ: Asia/Shanghai
     ports:

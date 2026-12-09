@@ -9,13 +9,21 @@
 
 <section class="card" id="users">
   <h2>用户</h2>
+  {% if temp_password %}
+  <div class="new-code temp-pw" role="status">
+    <span>{{ temp_password.username }} 的临时密码</span>
+    <code class="big-code" data-copy-text="{{ temp_password.value }}">{{ temp_password.value }}</code>
+    <button class="btn btn-small" type="button" data-copy="{{ temp_password.value }}">复制</button>
+    <p class="small muted">只显示这一次，离开或刷新这个页面就看不到了。私下发给对方，让他登录后点右上角「改密码」换成自己的。他原来的登录已全部失效。</p>
+  </div>
+  {% endif %}
   <div class="table-wrap">
   <table class="table">
-    <thead><tr><th>用户</th><th>今日 / 总任务</th><th>角色</th><th>每日额度</th><th></th></tr></thead>
+    <thead><tr><th>用户</th><th>今日 / 总任务</th><th>角色</th><th>每日额度</th><th></th><th>账号</th></tr></thead>
     <tbody>
       {% for u in users %}
-      <tr>
-        <td data-label="用户"><b>{{ u.username }}</b>{% if u.id == user.id %} <span class="muted small">（你）</span>{% endif %}<br><span class="muted small">{{ u.created_at|ts }}</span></td>
+      <tr class="{{ 'user-off' if u.disabled }}">
+        <td data-label="用户"><b>{{ u.username }}</b>{% if u.id == user.id %} <span class="muted small">（你）</span>{% endif %}{% if u.disabled %} <span class="badge badge-cancelled">已停用</span>{% endif %}<br><span class="muted small">{{ u.created_at|ts }}</span></td>
         <td data-label="今日/总">{{ u.used_today }} / {{ u.total_tasks }}</td>
         <td data-label="角色" colspan="3">
           <form method="post" action="{{ base }}/admin/users/{{ u.id }}" class="row-form">
@@ -26,6 +34,22 @@
             <input name="daily_quota" type="number" min="0" max="1000" value="{{ u.daily_quota }}" aria-label="每日额度" class="num">
             <button class="btn btn-small" type="submit">保存</button>
           </form>
+        </td>
+        <td data-label="账号">
+          {% if u.id != user.id %}
+          <form method="post" action="{{ base }}/admin/users/{{ u.id }}/reset-password" class="inline"
+                data-confirm="给 {{ u.username }} 重设密码？他现在的密码会作废，所有设备都要用新密码重新登录。">
+            {{ csrf_field() }}<button class="btn-link" type="submit">重设密码</button>
+          </form>
+          ·
+          <form method="post" action="{{ base }}/admin/users/{{ u.id }}/disable" class="inline"
+                {% if not u.disabled %}data-confirm="停用 {{ u.username }}？停用后他马上被退出，也登录不了，直到你重新启用。"{% endif %}>
+            {{ csrf_field() }}<input type="hidden" name="disabled" value="{{ '0' if u.disabled else '1' }}">
+            <button class="btn-link {{ '' if u.disabled else 'danger' }}" type="submit">{{ '重新启用' if u.disabled else '停用' }}</button>
+          </form>
+          {% else %}
+          <span class="muted small">改自己的密码点右上角</span>
+          {% endif %}
         </td>
       </tr>
       {% endfor %}

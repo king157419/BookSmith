@@ -15,8 +15,12 @@
 from __future__ import annotations
 
 import base64
+import http.client
+import ipaddress
 import json
 import os
+import socket
+import ssl
 import threading
 import time
 import urllib.error
@@ -219,6 +223,8 @@ def build_key_cred(preset: str, model_id: str, api_key: str, base_url: str = "")
         raise CredError("模型 ID 格式不对（不能有空格）。")
     if not base.startswith(("https://", "http://")):
         raise CredError("请填写完整的接口地址（以 https:// 开头）。")
+    if preset == "custom":
+        _split_custom_url(base)          # 只查格式；解析域名、查地址在 test_key 里做
     if not (8 <= len(api_key) <= 400) or any(c.isspace() for c in api_key):
         raise CredError("API Key 格式不对。")
     provider = "deepseek" if preset == "deepseek" else "byok"
@@ -226,13 +232,121 @@ def build_key_cred(preset: str, model_id: str, api_key: str, base_url: str = "")
             "model": f"{provider}/{model_id}", "api_key": api_key}
 
 
+# ---------------------------------------------------------------- 自定义地址：只许连公网
+# 公网 http 也允许（有人用 http 的自建中转），但内网、本机、链路本地、保留地址一律拒绝。
+_NAT64 = ipaddress.ip_network("64:ff9b::/96")
+
+
+def _split_custom_url(url: str) -> tuple[str, str, int, str]:
+    """返回 (scheme, host, port, path)。格式不对抛 CredError。"""
+    if len(url) > 500 or any(c.isspace() or ord(c) < 32 for c in url):
+        raise CredError("接口地址格式不对。")
+    try:
+        u = urllib.parse.urlsplit(url)
+        port = u.port
+    except ValueError as e:
+        raise CredError("接口地址格式不对。") from e
+    if u.scheme not in ("http", "https") or not u.hostname:
+        raise CredError("请填写完整的接口地址（以 https:// 开头）。")
+    if u.username is not None or u.password is not None:
+        raise CredError("接口地址里不能带用户名或密码。")
+    return u.scheme, u.hostname, port or (443 if u.scheme == "https" else 80), u.path or "/"
+
+
+def _ip_is_public(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            return _ip_is_public(ip.ipv4_mapped)
+        if ip in _NAT64:
+            return _ip_is_public(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
+        if ip.sixtofour is not None and not _ip_is_public(ip.sixtofour):
+            return False
+        if ip.teredo is not None:
+            return False
+    return ip.is_global and not (ip.is_multicast or ip.is_loopback or ip.is_link_local or ip.is_private
+                                 or ip.is_reserved or ip.is_unspecified)
+
+
+def resolve_public(host: str, port: int) -> list[str]:
+    """解析域名，所有地址都必须是公网地址（IPv4、IPv6 都查），否则抛 CredError。返回地址列表。"""
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except (socket.gaierror, UnicodeError, OSError) as e:
+        raise CredError(f"解析不了接口地址里的域名 {host}。") from e
+    ips = []
+    for info in infos:
+        addr = info[4][0].split("%", 1)[0]
+        try:
+            ip = ipaddress.ip_address(addr)
+        except ValueError as e:
+            raise CredError("接口地址解析出了无法识别的地址。") from e
+        if not _ip_is_public(ip):
+            raise CredError("接口地址指向内网、本机或保留地址，不允许使用。请填服务商的公网地址。")
+        if addr not in ips:
+            ips.append(addr)
+    if not ips:
+        raise CredError(f"解析不了接口地址里的域名 {host}。")
+    return ips
+
+
+class _PinnedHTTP(http.client.HTTPConnection):
+    """连到事先查过的 IP（防止查完地址后域名又被解析到内网），Host 头仍是原域名。"""
+
+    def __init__(self, host, port, ip, timeout):
+        super().__init__(host, port, timeout=timeout)
+        self._ip = ip
+
+    def connect(self):
+        self.sock = socket.create_connection((self._ip, self.port), self.timeout)
+
+
+class _PinnedHTTPS(http.client.HTTPSConnection):
+    def __init__(self, host, port, ip, timeout):
+        super().__init__(host, port, timeout=timeout, context=ssl.create_default_context())
+        self._ip = ip
+
+    def connect(self):
+        sock = socket.create_connection((self._ip, self.port), self.timeout)
+        self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+
+
+def _custom_post(url: str, api_key: str, payload: dict, timeout: int = 30) -> int:
+    """向成员自填的地址发一次 POST，只返回状态码。不跟随跳转、不读响应内容。"""
+    scheme, host, port, path = _split_custom_url(url)
+    query = urllib.parse.urlsplit(url).query
+    ip = resolve_public(host, port)[0]
+    cls = _PinnedHTTPS if scheme == "https" else _PinnedHTTP
+    conn = cls(host, port, ip, timeout)
+    body = json.dumps(payload).encode()
+    try:
+        conn.request("POST", path + (f"?{query}" if query else ""), body=body, headers={
+            "User-Agent": UA, "Accept": "application/json", "Content-Type": "application/json",
+            "Authorization": "Bearer " + api_key})
+        return conn.getresponse().status
+    except ssl.SSLError as e:
+        raise CredError(f"和 {host} 建立 HTTPS 连接失败（证书或协议不对）。") from e
+    except (OSError, ValueError, http.client.HTTPException) as e:
+        raise CredError(f"连不上 {host}（{type(e).__name__}）。") from e
+    finally:
+        conn.close()
+
+
 def test_key(cred: dict) -> str:
     """发一个极小的请求，确认 Key 和模型 ID 能用。成功返回说明，失败抛 CredError。"""
     model_id = cred["model"].partition("/")[2]
+    payload = {"model": model_id, "max_tokens": 8, "messages": [{"role": "user", "content": "回复 ok"}]}
+    if cred.get("preset") == "custom":
+        # 地址是成员自己填的：只许连公网地址、不跟随跳转、不回显对方的响应内容
+        status = _custom_post(cred["base_url"] + "/chat/completions", cred["api_key"], payload)
+        if status == 200:
+            return "测试通过"
+        hint = {401: "Key 无效或没有权限", 403: "Key 无效或没有权限", 402: "账户余额不足",
+                400: "模型 ID 可能写错了", 404: "模型 ID 或接口地址可能写错了"}.get(status)
+        if hint is None and 300 <= status < 400:
+            hint = "接口地址发生了跳转，请直接填跳转后的地址（以 /v1 之类结尾）"
+        raise CredError(f"接口返回 {status}：{hint or '测试没通过'}。")
     status, body = _http("POST", cred["base_url"] + "/chat/completions", timeout=30,
-                         headers={"Authorization": "Bearer " + cred["api_key"]},
-                         json_body={"model": model_id, "max_tokens": 8,
-                                    "messages": [{"role": "user", "content": "回复 ok"}]})
+                         headers={"Authorization": "Bearer " + cred["api_key"]}, json_body=payload)
     if status == 200:
         return "测试通过"
     if status in (401, 403):

@@ -168,7 +168,9 @@ def test_annotations_on_task_pdf(admin_client: Client):
     # 别的成员不能删，管理员可以
     m2 = member(c, "student2", "student-pass-2")
     assert m2.post(f"/api/annotations/{ann['id']}/delete").status_code == 403
-    assert m2.post(f"/api/annotations/{ann['id']}/resolve").json()["status"] == "resolved"
+    # 改批注状态只许作者、对应章负责人、管理员（2026-12 修：以前任何人都能改）
+    assert m2.post(f"/api/annotations/{ann['id']}/resolve").status_code == 403
+    assert m.post(f"/api/annotations/{ann['id']}/resolve").json()["status"] == "resolved"
     # 校验
     assert m.post(api, {"page": "0", "quote": "x", "comment": "y", "rects": "[]"}).status_code == 400
     assert m.post(api, {"page": "1", "quote": "x", "comment": "", "rects": "[]"}).status_code == 400

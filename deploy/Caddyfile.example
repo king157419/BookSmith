@@ -1,0 +1,19 @@
+# BookSmith 入口（Caddy）示例。example.com 换成你的域名；Caddy 会自动申请、续期 HTTPS 证书。
+# 树莓派的 SSH 反向隧道把 BookSmith 接到本机 127.0.0.1:8100（见 入口服务器.md）。
+example.com {
+	redir / /booksmith/ 302
+	redir /booksmith /booksmith/ 302
+
+	handle /booksmith/* {
+		request_body {
+			max_size 60MB
+		}
+		# Caddy 默认用真实来源覆盖写 X-Forwarded-For / X-Forwarded-Proto，BookSmith 限速取 X-Forwarded-For 的最后一个值
+		reverse_proxy 127.0.0.1:8100 {
+			flush_interval -1
+		}
+	}
+	handle {
+		respond 404
+	}
+}

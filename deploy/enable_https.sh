@@ -1,10 +1,11 @@
 #!/bin/sh
-# 在入口服务器上为 IP 地址申请 Let's Encrypt 证书并切到 HTTPS。
-# 前提：腾讯云防火墙已放行 80 和 443；用户已同意 Let's Encrypt 订户协议
-#       （https://letsencrypt.org/repository/）。
-# IP 证书只有约 6 天有效期（shortlived 配置），由 certbot.timer 每天自动续期。
+# 示例：在 nginx 入口服务器上为 IP 地址申请 Let's Encrypt 证书并切到 HTTPS。
+# 用 Caddy 做入口的不需要这个脚本（Caddy 自动申请证书）。
+# 用法：sh enable_https.sh <入口服务器的公网 IP>（不要把真实地址写进这个公开仓库）
+# 前提：防火墙已放行 80 和 443；你已同意 Let's Encrypt 订户协议（https://letsencrypt.org/repository/）。
+# IP 证书只有约 6 天有效期（shortlived 配置），由 certbot-renew.timer 每天自动续期。
 set -eu
-IP="${1:-124.220.163.249}"
+IP="${1:?用法：sh enable_https.sh <入口服务器的公网 IP>}"
 CB=/opt/certbot/bin/certbot
 sudo $CB certonly --non-interactive --agree-tos --register-unsafely-without-email \
     --webroot -w /var/www/acme --ip-address "$IP" --preferred-profile shortlived \

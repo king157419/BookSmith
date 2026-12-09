@@ -298,7 +298,7 @@ function init(root) {
     listEl.replaceChildren(...st.anns.map((a) => {
       const li = el("li", "ann-item" + (a.status !== "open" ? " done" : ""));
       const meta = el("div", "ann-meta");
-      if (mode === "book" && a.status === "open") {
+      if (mode === "book" && a.status === "open" && a.can_resolve) {
         const cb = el("input"); cb.type = "checkbox"; cb.value = a.id; cb.dataset.annPick = "";
         cb.setAttribute("aria-label", `选中第 ${a.page} 页这条批注`);
         cb.addEventListener("change", updateButtons);
@@ -317,7 +317,7 @@ function init(root) {
       if (a.quote) li.append(el("blockquote", "ann-quote", a.quote));
       li.append(el("p", "ann-comment", a.comment));
       const acts = el("div", "ann-acts");
-      if (a.status !== "used") {
+      if (a.status !== "used" && a.can_resolve) {   // 服务器说了算：批注作者、对应章负责人、管理员
         const b = el("button", "btn-link", a.status === "open" ? "标为已处理" : "重新打开"); b.type = "button";
         b.addEventListener("click", async () => {
           try { const d = await post(`${base}/api/annotations/${a.id}/resolve`); a.status = d.status; renderList(); drawHighlights(a.page); }

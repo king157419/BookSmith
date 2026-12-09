@@ -1,14 +1,16 @@
+# 示例：把 pi、tunnel、entry.example.com 换成你自己的（树莓派上的用户、入口服务器上的受限账号、入口服务器地址）。
+# 入口服务器那边的受限账号怎么建，见 入口服务器.md。
 [Unit]
 Description=BookSmith reverse tunnel to entry server (127.0.0.1:8100)
 After=network-online.target
 Wants=network-online.target
 
 [Service]
-User=king
-ExecStart=/usr/bin/ssh -N -i /home/king/.ssh/booksmith_tunnel \
+User=pi
+ExecStart=/usr/bin/ssh -N -i %h/.ssh/booksmith_tunnel \
   -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3 \
   -o StrictHostKeyChecking=accept-new -o BatchMode=yes \
-  -R 127.0.0.1:8100:127.0.0.1:8100 ubuntu@124.220.163.249
+  -R 127.0.0.1:8100:127.0.0.1:8100 tunnel@entry.example.com
 Restart=always
 RestartSec=10
 

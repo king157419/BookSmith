@@ -14,6 +14,7 @@ import logging
 import mimetypes
 import re
 import secrets
+import shutil
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -29,7 +30,7 @@ from starlette.datastructures import FormData, UploadFile
 from . import auth, chapters, model_creds, pipelines
 from .bookrepo import BookRepo, RepoError
 from .config import Settings, load_dotenv
-from .db import ACTIVE_STATUSES, DB, KINDS, TZ, parse_ts
+from .db import ACTIVE_STATUSES, DB, KINDS, TZ, UsernameTaken, parse_ts, valid_rects
 from .render import clean_summary, parse_diff, render_markdown
 from .worker import Worker
 
@@ -39,7 +40,7 @@ APP_DIR = Path(__file__).resolve().parent
 
 STATUS_LABELS = {
     "queued": "排队中", "running": "进行中", "awaiting_outline": "待确认大纲",
-    "awaiting_review": "待审核", "merged": "已合并", "rejected": "已打回",
+    "awaiting_review": "待审核", "merging": "合并中", "merged": "已合并", "rejected": "已打回",
     "failed": "失败", "cancelled": "已取消",
 }
 KIND_LABELS = {"maintain": "维护", "exercises": "习题", "slides": "课件", "newchapter": "出新"}
@@ -58,6 +59,9 @@ ROLE_LABELS = {"admin": "管理员", "member": "成员"}
 CANCELLABLE = ("queued", "running", "awaiting_outline", "awaiting_review")
 TITLE_MAX = 300
 CONTINUABLE = ("awaiting_review", "failed")   # 可以写意见让智能体在同一分支上接着改
+
+SSE_MAX_PER_USER = 6            # 每个用户同时最多开几条进度推送连接
+SSE_MAX_SECONDS = 30 * 60       # 每条连接最长多久；到点让浏览器自动重连（顺便重新核对登录状态）
 
 ALLOWED_UPLOAD_EXT = {".pdf", ".pptx", ".potx", ".ppt", ".docx", ".doc", ".png", ".jpg",
                       ".jpeg", ".txt", ".md", ".tex", ".zip"}
@@ -133,6 +137,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     creds = worker.creds
     flows = model_creds.DeviceFlows()
     limiter = auth.LoginLimiter()
+    key_tests: set[int] = set()            # 正在测试「自带 Key」的用户：同一用户同时只许一个
+    sse_conns: dict[int, int] = {}         # 每个用户当前开着的进度推送连接数
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -143,6 +149,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         interrupted = db.fail_interrupted()
         if interrupted:
             log.warning("上次中断的任务已标记失败：%s", interrupted)
+        # 合并到一半服务重启：退回待审核，管理员重新点一次「通过」即可（分支已合并过的话 git 会直接成功）
+        for t in db.list_tasks(status="merging", limit=1000):
+            if db.update_task(t["id"], expect_status="merging", status="awaiting_review"):
+                db.add_event(t["id"], "合并", "服务重启时这个任务正在合并，已退回待审核，请重新点「通过」。", "warn")
+                log.warning("任务 #%s 停在合并中，已退回待审核", t["id"])
         try:
             repo.check()
         except RepoError as e:
@@ -200,13 +211,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         resp.set_cookie(key, value, max_age=max_age, path=cookie_path(), httponly=True,
                         samesite="lax", secure=is_https(request))
 
+    def session_payload(request: Request) -> dict | None:
+        return request.app.state.signer.unsign(request.cookies.get(auth.SESSION_COOKIE))
+
+    def user_from_session(request: Request) -> dict | None:
+        """按登录凭证查用户（不缓存）：签名、版本号、是否已退出、账号是否停用都要过。"""
+        payload = session_payload(request)
+        if not payload or not isinstance(payload.get("uid"), int):
+            return None
+        user = db.get_user(payload["uid"])
+        if user is None or user.get("disabled"):
+            return None
+        if payload.get("sv", 0) != user.get("session_ver", 0):
+            return None                      # 改过密码、被重设或停用过：旧凭证作废
+        sid = payload.get("sid")
+        if isinstance(sid, str) and db.session_revoked(sid):
+            return None                      # 这台设备已经退出登录
+        return user
+
     def current_user(request: Request) -> dict | None:
         if hasattr(request.state, "user"):
             return request.state.user
-        user = None
-        payload = request.app.state.signer.unsign(request.cookies.get(auth.SESSION_COOKIE))
-        if payload and isinstance(payload.get("uid"), int):
-            user = db.get_user(payload["uid"])
+        user = user_from_session(request)
         request.state.user = user
         return user
 
@@ -349,17 +375,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return form
 
     def client_ip(request: Request) -> str:
-        fwd = request.headers.get("x-forwarded-for")
-        if fwd:
-            return fwd.split(",")[0].strip()
-        return request.headers.get("x-real-ip") or (request.client.host if request.client else "?")
+        """限速用的来源地址。
 
-    def login_response(request: Request, user_id: int, next_path: str) -> RedirectResponse:
+        部署是 浏览器 → 入口（Caddy/nginx）→ SSH 隧道 → 容器：入口会把真实来源写进（或追加到）
+        X-Forwarded-For 的最后一项，所以取**最后一个**值；最左边的是访客自己能随便填的，不能用。
+        没有这个头（直连）时用连接对端。不用 request.client：uvicorn 信任 "*" 时它取的是最左边的值。
+        """
+        fwd = request.headers.get("x-forwarded-for", "")
+        last = fwd.split(",")[-1].strip() if fwd else ""
+        if last:
+            return last[:64]
+        scope_client = request.scope.get("client")
+        return scope_client[0] if scope_client else "?"
+
+    def login_response(request: Request, user: dict, next_path: str) -> RedirectResponse:
         resp = RedirectResponse(next_path, status_code=303)
+        signer = request.app.state.signer
         set_cookie(resp, request, auth.SESSION_COOKIE,
-                   auth.new_session_token(request.app.state.signer, user_id),
+                   auth.new_session_token(signer, user["id"], user.get("session_ver", 0)),
                    max_age=auth.SESSION_MAX_AGE)
         set_cookie(resp, request, auth.CSRF_COOKIE, auth.new_csrf_token(), max_age=30 * 24 * 3600)
+        set_cookie(resp, request, auth.KNOWN_DEVICE_COOKIE, auth.new_known_device_token(signer, user["id"]),
+                   max_age=auth.KNOWN_DEVICE_MAX_AGE)
         return resp
 
     def safe_next(n: str | None) -> str:
@@ -430,18 +467,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         username = str(form.get("username", "")).strip()
         password = str(form.get("password", ""))
         password2 = str(form.get("password2", ""))
-        if not secrets.compare_digest(token, request.app.state.setup_token):
+        if not auth.str_equal(token, request.app.state.setup_token):
             limiter.fail("setup:" + ip)
             return render(request, "setup.html", {"error": "setup token 不正确（看服务启动日志）。",
                                                   "username": username}, 400)
         err = auth.validate_new_account(username, password, password2)
         if err:
             return render(request, "setup.html", {"error": err, "username": username}, 400)
-        uid = db.create_user(username, auth.hash_password(password), "admin", settings.default_quota)
+        pw_hash = await auth.hash_password_async(password)
+        if db.count_users() > 0 or not request.app.state.setup_token:    # 等哈希的时候别人抢先建好了
+            return render(request, "setup_done.html", {}, 409)
+        try:
+            uid = db.create_user(username, pw_hash, "admin", settings.default_quota)
+        except UsernameTaken:
+            return render(request, "setup_done.html", {}, 409)
         request.app.state.setup_token = None
         log.warning("管理员账号已创建：%s。setup token 已作废（日志里上面那行旧 token 不能再用），"
                     "之后请从 %s/login 登录。", username, BASE)
-        resp = login_response(request, uid, url("/tasks"))
+        resp = login_response(request, db.get_user(uid), url("/tasks"))
         set_cookie(resp, request, auth.FLASH_COOKIE, quote("ok|管理员账号已创建。下一步：在「管理」里生成邀请码。"), 60)
         return resp
 
@@ -460,25 +503,86 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         username = str(form.get("username", "")).strip()
         password = str(form.get("password", ""))
         next_path = safe_next(str(form.get("next", "")))
-        keys = ("ip:" + client_ip(request), "user:" + username.lower())
-        wait = limiter.retry_after(*keys)
+        # 限速分三层（理由见 auth.LoginLimiter 和交接说明）：
+        #   1. 用户名+来源地址：5 次硬锁 10 分钟 —— 挡住从一个地址猜一个账号；
+        #   2. 来源地址：30 次硬锁 —— 挡住从一个地址换着用户名乱试；
+        #   3. 用户名（不分地址）：失败满 5 次后每次多等 1、2、4、8 秒（封顶 8 秒），满 50 次才硬锁，
+        #      而且这个硬锁对「以前在这台设备上登录成功过这个账号」的浏览器不生效。
+        # 这样别人从别的地址乱试，挡不住真用户从自己的地址/设备用正确密码登录；同时对同一用户名的猜测
+        # 仍有成本（换地址也绕不过第 3 层，50 次/10 分钟封顶）。
+        ip, name = client_ip(request), username.lower()
+        pair_key, ip_key, user_key = f"pair:{name}|{ip}", "ip:" + ip, "user:" + name
+        user = db.get_user_by_name(username) if username else None
+        known = bool(user) and auth.is_known_device(request.app.state.signer,
+                                                     request.cookies.get(auth.KNOWN_DEVICE_COOKIE), user["id"])
+        wait = max(limiter.retry_after(pair_key), limiter.retry_after(ip_key, limit=30),
+                   0 if known else limiter.retry_after(user_key, limit=50))
         if wait:
             return render(request, "login.html", {"error": f"登录失败次数过多，请 {wait} 秒后再试。",
                                                   "username": username, "next": next_path}, 429)
-        user = db.get_user_by_name(username) if username else None
-        ok = auth.verify_password(password, user["pw_hash"] if user else auth._DUMMY_HASH)
+        if not known:
+            pause = limiter.delay(user_key)
+            if pause:
+                await asyncio.sleep(pause)
+        ok = await auth.verify_password_async(password, user["pw_hash"] if user else auth._DUMMY_HASH)
         if not user or not ok:
-            limiter.fail(*keys)
+            limiter.fail(pair_key, ip_key, user_key)
             return render(request, "login.html", {"error": "用户名或密码错误。", "username": username,
                                                   "next": next_path}, 400)
-        limiter.reset(*keys)
-        return login_response(request, user["id"], next_path)
+        if user.get("disabled"):
+            return render(request, "login.html", {"error": "这个账号已被管理员停用，有问题请联系管理员。",
+                                                  "username": username, "next": next_path}, 403)
+        limiter.reset(pair_key)
+        return login_response(request, user, next_path)
 
     @app.post("/logout")
     async def logout(request: Request):
         await read_form(request)
+        payload = session_payload(request)
+        if payload and isinstance(payload.get("uid"), int):
+            sid = payload.get("sid")
+            if isinstance(sid, str):
+                # 只让这台设备的凭证失效
+                db.revoke_session(sid[:64], int(payload.get("iat", 0)) + auth.SESSION_MAX_AGE)
+            else:
+                # 旧版凭证没有 sid，没法单独作废：只能让这个账号所有设备都重新登录（只会发生一次）
+                u = db.get_user(payload["uid"])
+                if u and payload.get("sv", 0) == u.get("session_ver", 0):
+                    db.bump_session_ver(u["id"])
         resp = RedirectResponse(url("/login"), status_code=303)
         resp.delete_cookie(auth.SESSION_COOKIE, path=cookie_path())
+        return resp
+
+    # ------------------------------------------------------------ 改密码
+    @app.get("/me/password")
+    async def password_page(request: Request):
+        require_user(request)
+        return render(request, "password.html", {})
+
+    @app.post("/me/password")
+    async def password_submit(request: Request):
+        user = require_user(request)
+        form = await read_form(request)
+        old = str(form.get("old_password", ""))
+        new, new2 = str(form.get("password", "")), str(form.get("password2", ""))
+        key = f"pw:{user['id']}"
+        wait = limiter.retry_after(key)
+        if wait:
+            return render(request, "password.html", {"error": f"旧密码输错次数过多，请 {wait} 秒后再试。"}, 429)
+        if not await auth.verify_password_async(old, user["pw_hash"]):
+            limiter.fail(key)
+            return render(request, "password.html", {"error": "旧密码不对。"}, 400)
+        err = auth.validate_new_account(user["username"], new, new2)
+        if err:
+            return render(request, "password.html", {"error": err}, 400)
+        if new == old:
+            return render(request, "password.html", {"error": "新密码不能和旧密码一样。"}, 400)
+        db.set_password(user["id"], await auth.hash_password_async(new))
+        limiter.reset(key)
+        log.info("%s 修改了自己的密码", user["username"])
+        # 其他设备的登录全部失效；这台设备换一张新凭证，继续登录着
+        resp = login_response(request, db.get_user(user["id"]), url("/tasks"))
+        set_cookie(resp, request, auth.FLASH_COOKIE, quote("ok|密码已修改。其他设备上的登录都已失效，需要用新密码重新登录。"), 60)
         return resp
 
     # ------------------------------------------------------------ register
@@ -505,11 +609,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return render(request, "register.html", {**ctx, "error": err}, 400)
         if db.get_user_by_name(username):
             return render(request, "register.html", {**ctx, "error": "这个用户名已被占用。"}, 400)
-        uid = db.register_with_invite(code, username, auth.hash_password(password), settings.default_quota)
+        try:
+            uid = db.register_with_invite(code, username, await auth.hash_password_async(password),
+                                          settings.default_quota)
+        except UsernameTaken:       # 两个人同时注册同一个名字
+            return render(request, "register.html", {**ctx, "error": "这个用户名已被占用。"}, 400)
         if uid is None:
             limiter.fail("invite:" + ip)
             return render(request, "register.html", {**ctx, "error": "邀请码无效、已被使用或已过期。" + INVITE_NEEDED}, 400)
-        resp = login_response(request, uid, url("/tasks"))
+        resp = login_response(request, db.get_user(uid), url("/tasks"))
         set_cookie(resp, request, auth.FLASH_COOKIE, quote("ok|注册成功，欢迎使用 BookSmith。"), 60)
         return resp
 
@@ -532,7 +640,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         used = db.tasks_created_today(user["id"])
         form = {"kind": kind if kind in KINDS else "maintain", "count": 10}
         ids = [int(x) for x in ann.split(",") if x.strip().isdigit()][:100]
-        anns = [a for a in db.annotations_by_ids(ids) if a["status"] == "open"]
+        anns = [a for a in db.annotations_by_ids(ids) if a["status"] == "open" and can_manage_annotation(user, a)]
         if anns:
             form.update(kind="maintain", title="按批注修改书稿",
                         request=annotations_text(anns, "请按下面这些批注修改书稿（页码是批注时那版全书 PDF 的页码，"
@@ -612,8 +720,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             params["sections"] = values["sections"]
         allowed = chapters.allowed_for(db, user)
         if allowed is not None:
-            ch = next((n for n in (params.get("chapters") or [params.get("chapter")])
-                       if n is not None and n not in allowed), None)
+            check_nums = params.get("chapters") or [params.get("chapter")]
+            if params.get("chapter") is None:
+                # 章节号没填、标题里也认不出：按需求正文里写的「第 N 章」查，免得绕过「只能改自己的章」
+                check_nums = [int(n) for n in re.findall(r"第\s*(\d{1,2})\s*章", req_text)]
+            ch = next((n for n in check_nums if n is not None and n not in allowed), None)
             if ch is not None:
                 row = next((r for r in db.list_chapters() if r["num"] == ch), None)
                 who = (f"由 {row['username']} 负责" if row and row["username"] else "还没有分给任何人")
@@ -658,12 +769,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 atts.append({"name": name, "path": str(dest.resolve()), "size": dest.stat().st_size})
             params["attachments"] = atts
 
+        # 上面写附件时有 await，别的请求可能插进来建了任务：这里再数一次额度，和建任务之间不再 await，
+        # 单进程的事件循环里这两步就是原子的（uvicorn 只有 1 个进程）
+        used = db.tasks_created_today(user["id"])
+        if used >= user["daily_quota"]:
+            if params.get("attachments"):
+                shutil.rmtree(Path(params["attachments"][0]["path"]).parent, ignore_errors=True)
+            return fail(f"今天的任务额度已用完（{used}/{user['daily_quota']}），明天再来或联系管理员。", 429)
         tid = db.create_task(user_id=user["id"], kind=kind, title=title, request=req_text, params=params)
         db.add_event(tid, "新建", f"{user['username']} 新建了任务")
         ann_ids = [int(x) for x in values["annotation_ids"].split(",") if x.strip().isdigit()][:100]
         for a in db.annotations_by_ids(ann_ids):
-            if a["status"] == "open":
-                db.update_annotation(a["id"], status="used", used_in_task=tid)
+            # 只收自己的批注，或自己负责的章上的批注；别人的批注不能挂到自己的任务上
+            if a["status"] == "open" and can_manage_annotation(user, a):
+                db.update_annotation(a["id"], status="used", used_in_task=tid, expect_status="open")
         worker.wake()
         ahead = db.queue_position(tid) - 1 + db.running_count()
         return redirect(f"/tasks/{tid}", f"任务已提交，前面还有 {ahead} 个任务，轮到它会自动开始。" if ahead
@@ -729,12 +848,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         user = require_user(request)
         form = await read_form(request)
         vals = {k: str(form.get(k, "")).strip() for k in ("preset", "model_id", "api_key", "base_url")}
+        if user["id"] in key_tests:
+            vals.pop("api_key")
+            return model_page(request, user, "上一次测试还没结束，请等它出结果再试。", 429, vals)
+        key_tests.add(user["id"])
         try:
             cred = model_creds.build_key_cred(vals["preset"], vals["model_id"], vals["api_key"], vals["base_url"])
             note = await asyncio.to_thread(model_creds.test_key, cred)
         except model_creds.CredError as e:
             vals.pop("api_key")
             return model_page(request, user, str(e), 400, vals)
+        finally:
+            key_tests.discard(user["id"])
         creds.save(user["id"], cred)
         return redirect("/me/model", f"已保存：{model_creds.describe(cred)}（{note}）。之后你提交的任务都用它。", request)
 
@@ -810,12 +935,38 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "chapter_plan": db.list_chapters(),
         })
 
-    def ann_json(a: dict, user: dict) -> dict:
+    def can_manage_annotation(user: dict, a: dict, cache: dict | None = None) -> bool:
+        """能不能把这条批注标为已处理/重新打开、挂到自己的任务上：批注作者、管理员、对应章的负责人。
+
+        「对应章」：任务 PDF 上的批注 = 那个任务的提交人和它所写章节的负责人；
+        全书 PDF 上的批注看不出属于哪一章（页码和章没有对应表），有分工表时任何一章的负责人都算，
+        没有分工表时大家本来就都能改所有章，所以都算。"""
+        if user["role"] == "admin" or a["user_id"] == user["id"]:
+            return True
+        cache = {} if cache is None else cache          # 列表接口一次查很多条：分工和任务只查一遍
+        if "allowed" not in cache:
+            cache["allowed"] = chapters.allowed_for(db, user)
+        allowed = cache["allowed"]
+        if a.get("artifact_name") == "全书.pdf":
+            return allowed is None or bool(allowed)
+        tid = a.get("task_id")
+        if tid and ("task", tid) not in cache:
+            cache[("task", tid)] = db.get_task(tid)
+        task = cache.get(("task", tid)) if tid else None
+        if task is None:
+            return False
+        if task["user_id"] == user["id"]:
+            return True
+        nums = task["params"].get("chapters") or [task["params"].get("chapter")]
+        return allowed is not None and any(n in allowed for n in nums if n is not None)
+
+    def ann_json(a: dict, user: dict, cache: dict | None = None) -> dict:
         return {"id": a["id"], "page": a["page"], "quote": a["quote"], "comment": a["comment"],
                 "rects": a["rects"], "status": a["status"], "username": a["username"],
                 "used_in_task": a.get("used_in_task"),
                 "created_at": (a["created_at"] or "")[:16].replace("T", " "),
-                "can_delete": user["role"] == "admin" or a["user_id"] == user["id"]}
+                "can_delete": user["role"] == "admin" or a["user_id"] == user["id"],
+                "can_resolve": a["status"] != "used" and can_manage_annotation(user, a, cache)}
 
     def load_pdf_artifact(user: dict, artifact_id: int) -> dict:
         art = db.get_artifact(artifact_id)
@@ -828,7 +979,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def ann_list(request: Request, artifact_id: int):
         user = require_api_user(request)
         load_pdf_artifact(user, artifact_id)
-        return {"annotations": [ann_json(a, user) for a in db.list_annotations(artifact_id)]}
+        cache: dict = {}
+        return {"annotations": [ann_json(a, user, cache) for a in db.list_annotations(artifact_id)]}
 
     @app.post("/api/artifacts/{artifact_id}/annotations")
     async def ann_create(request: Request, artifact_id: int):
@@ -839,9 +991,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         comment = str(form.get("comment", "")).strip()[:4000]
         try:
             page = int(str(form.get("page", "0")))
-            rects = json.loads(str(form.get("rects", "[]")))
-            assert 1 <= page <= 5000 and isinstance(rects, list) and len(rects) <= 200
-            rects = [[round(float(v), 5) for v in r] for r in rects if isinstance(r, list) and len(r) == 4]
+            # json 默认认 NaN / Infinity，这里一律当错误；坐标必须是 0～1 的有限数、宽高大于 0
+            rects = valid_rects(json.loads(str(form.get("rects", "[]")), parse_constant=_reject_constant))
+            assert 1 <= page <= 5000 and rects is not None
         except (ValueError, AssertionError, TypeError):
             raise HTTPException(400, "批注位置无效。")
         if not comment:
@@ -869,8 +1021,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         a = db.get_annotation(ann_id)
         if a is None:
             raise HTTPException(404, "批注不存在。")
-        db.update_annotation(ann_id, status="resolved" if a["status"] == "open" else "open")
-        return {"ok": True, "status": "resolved" if a["status"] == "open" else "open"}
+        if not can_manage_annotation(user, a):
+            raise HTTPException(403, "只有批注作者、对应章节的负责人或管理员可以改批注状态。")
+        if a["status"] == "used":
+            raise HTTPException(409, "这条批注已经转成任务，不能再改状态。")
+        new = "resolved" if a["status"] == "open" else "open"
+        if not db.update_annotation(ann_id, status=new, expect_status=a["status"]):
+            raise HTTPException(409, "批注状态已经变了，请刷新页面。")
+        return {"ok": True, "status": new}
 
     @app.post("/tasks/{task_id}/cancel")
     async def task_cancel(request: Request, task_id: int):
@@ -916,15 +1074,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         task = load_task(user, task_id)
         if task["status"] != "awaiting_review" or not task.get("branch"):
             return redirect(f"/tasks/{task_id}", "只有待审核的任务可以通过。", request, "error")
+        # 先把状态原子地占成「合并中」：合并期间取消、打回、再点一次通过都会因为状态不对而失败
+        if not db.update_task(task_id, expect_status="awaiting_review", status="merging"):
+            return redirect(f"/tasks/{task_id}", "任务状态已经变了（可能刚被取消、打回或正在合并），请刷新。",
+                            request, "error")
         msg = (f"BookSmith: 合并任务 #{task_id} {task['title']}\n\n"
                f"类型：{KIND_LABELS.get(task['kind'], task['kind'])}；提交人：{task.get('username')}；"
                f"审核通过：{user['username']}")
         try:
             sha = await asyncio.to_thread(repo.merge, task["branch"], msg)
-        except RepoError as e:
+        except BaseException as e:
+            db.update_task(task_id, expect_status="merging", status="awaiting_review")
+            if not isinstance(e, RepoError):
+                raise
             db.add_event(task_id, "合并", f"合并失败：{e}", "error")
             return redirect(f"/tasks/{task_id}", f"合并失败：{e}", request, "error")
-        db.update_task(task_id, expect_status="awaiting_review", status="merged")
+        if not db.update_task(task_id, expect_status="merging", status="merged"):
+            log.error("任务 #%s 已合并（%s），但状态不在「合并中」，没能改成已合并", task_id, sha[:12])
         db.add_event(task_id, "合并", f"{user['username']} 审核通过，已合并进 {settings.book_base_branch}：{sha[:12]}")
         note = "已合并进 master。"
         if settings.book_git_remote:
@@ -1024,18 +1190,41 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def api_events(request: Request, task_id: int, after: int = 0):
         user = require_api_user(request)
         load_task(user, task_id)
+        uid = user["id"]
+        if sse_conns.get(uid, 0) >= SSE_MAX_PER_USER:
+            raise HTTPException(429, "同时打开的任务页面太多了，关掉几个再看。")
         try:
             last = int(request.headers.get("last-event-id") or after or 0)
         except ValueError:
             last = 0
 
         async def stream():
+            # 计数放在生成器里：连接没真正开始（客户端提前断开）就不会计数，也就不会漏减
+            sse_conns[uid] = sse_conns.get(uid, 0) + 1
+            try:
+                async for chunk in stream_body():
+                    yield chunk
+            finally:
+                left = sse_conns.get(uid, 1) - 1
+                if left > 0:
+                    sse_conns[uid] = left
+                else:
+                    sse_conns.pop(uid, None)
+
+        async def stream_body():
             nonlocal last
             yield "retry: 3000\n\n"
             last_status = None
             ticks = 0
+            started = asyncio.get_running_loop().time()
             while True:
                 if await request.is_disconnected():
+                    break
+                if ticks and ticks % 60 == 0 and user_from_session(request) is None:
+                    break                   # 已退出、改了密码或被停用：不再推送
+                if asyncio.get_running_loop().time() - started > SSE_MAX_SECONDS:
+                    # 到点主动断开；前端收到 reconnect 会马上重连（带上 Last-Event-ID，不会丢事件）
+                    yield "event: reconnect\ndata: {}\n\n"
                     break
                 evs = db.events_after(task_id, last)
                 for e in evs:
@@ -1067,9 +1256,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "Cache-Control": "no-cache", "X-Accel-Buffering": "no", "Connection": "keep-alive"})
 
     # --------------------------------------------------------------- admin
-    @app.get("/admin")
-    async def admin_page(request: Request):
-        require_admin(request)
+    def admin_ctx(request: Request) -> dict:
         invites = db.list_invites()
         nowdt = datetime.now(TZ)
         for inv in invites:
@@ -1077,9 +1264,48 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             inv["state"] = ("used" if inv["used_by"] else
                             "expired" if exp and exp < nowdt else "active")
         plan = db.list_chapters()
-        return render(request, "admin.html", {"users": db.list_users(), "invites": invites,
-                                              "new_code": request.query_params.get("new"),
-                                              "chapter_plan": plan, "plan_text": chapters.format_plan(plan)})
+        return {"users": db.list_users(), "invites": invites,
+                "new_code": request.query_params.get("new"),
+                "chapter_plan": plan, "plan_text": chapters.format_plan(plan)}
+
+    @app.get("/admin")
+    async def admin_page(request: Request):
+        require_admin(request)
+        return render(request, "admin.html", admin_ctx(request))
+
+    @app.post("/admin/users/{user_id}/disable")
+    async def admin_disable_user(request: Request, user_id: int):
+        admin = require_admin(request)
+        form = await read_form(request)
+        target = db.get_user(user_id)
+        if target is None:
+            raise HTTPException(404, "用户不存在。")
+        disable = str(form.get("disabled", "1")) == "1"
+        if disable:
+            if target["id"] == admin["id"]:
+                return redirect("/admin#users", "不能停用你自己的账号。", request, "error")
+            if target["role"] == "admin" and not target["disabled"] and db.count_admins() <= 1:
+                return redirect("/admin#users", "至少要保留一个能用的管理员。", request, "error")
+        db.set_disabled(user_id, disable)
+        log.info("%s %s了用户 %s", admin["username"], "停用" if disable else "启用", target["username"])
+        return redirect("/admin#users", f"已停用 {target['username']}，他的登录已全部失效。" if disable
+                        else f"已重新启用 {target['username']}。", request)
+
+    @app.post("/admin/users/{user_id}/reset-password")
+    async def admin_reset_password(request: Request, user_id: int):
+        admin = require_admin(request)
+        await read_form(request)
+        target = db.get_user(user_id)
+        if target is None:
+            raise HTTPException(404, "用户不存在。")
+        if target["id"] == admin["id"]:
+            return redirect("/admin#users", "改自己的密码请点右上角的「改密码」。", request, "error")
+        temp = auth.new_temp_password()
+        db.set_password(user_id, await auth.hash_password_async(temp))
+        log.info("%s 重设了用户 %s 的密码", admin["username"], target["username"])
+        # 临时密码只在这一次的页面上显示（不放进网址、不放进 cookie、不写日志）
+        return render(request, "admin.html", {**admin_ctx(request),
+                                              "temp_password": {"username": target["username"], "value": temp}})
 
     @app.post("/admin/chapters")
     async def admin_save_chapters(request: Request):
@@ -1112,7 +1338,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             assert 0 <= quota <= 1000
         except (ValueError, AssertionError):
             return redirect("/admin", "额度应为 0–1000 的整数。", request, "error")
-        if target["role"] == "admin" and role != "admin" and db.count_admins() <= 1:
+        if target["role"] == "admin" and role != "admin" and not target["disabled"] and db.count_admins() <= 1:
             return redirect("/admin", "至少要保留一个管理员。", request, "error")
         db.update_user(user_id, role=role, daily_quota=quota)
         log.info("%s 修改了用户 %s：role=%s quota=%s", admin["username"], target["username"], role, quota)
@@ -1237,6 +1463,11 @@ def outcome_line(task: dict) -> str:
         if line.startswith(("✅", "❌")):
             return line
     return ""
+
+
+def _reject_constant(name: str):
+    """json.loads 遇到 NaN / Infinity / -Infinity 时调用：一律当格式错误。"""
+    raise ValueError(f"不接受 {name}")
 
 
 def _json_or_none(text):

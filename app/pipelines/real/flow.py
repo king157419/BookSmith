@@ -258,6 +258,7 @@ def fix_checks(job: Job, rep: CheckReport, *, fix_prompt_head: str, title: str) 
 REVIEW_PROMPT = """## 你现在是审稿人（只读，不改任何文件）
 
 上一个会话已经按需求改好书稿并提交。请审这次改动，找出必须改的问题。**不要修改任何文件，不要 git commit**，只输出审稿意见。
+（这个会话里写文件、git add、git commit 都会被拒绝；结束后工作区的任何改动也会被清掉。）
 
 怎么审：
 1. `git diff {base}...HEAD --stat` 看改了哪些文件；用读文件工具读改动后的文件（按 chapter.tex 的 \\input 顺序读），对照 `git diff {base}...HEAD` 看具体改了什么。
@@ -297,21 +298,77 @@ def changed_lines(workdir: Path, base: str) -> int:
     return n
 
 
+# 审稿会话追加的权限（OPENCODE_PERMISSION，同名键覆盖配置里的值、保留原位置）：
+# edit 的 "*" 在配置里排第一，改成 deny 后后面全是 deny，所有写文件都被拒；git add / commit 也拒绝。
+REVIEW_PERMISSION = {"edit": {"*": "deny"},
+                     "bash": {"git add *": "deny", "git commit *": "deny"}}
+
+
+def _merge_permission(base: dict | None, extra: dict) -> dict:
+    out = {k: (dict(v) if isinstance(v, dict) else v) for k, v in (base or {}).items()}
+    for k, v in extra.items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k].update(v)
+        else:
+            out[k] = dict(v) if isinstance(v, dict) else v
+    return out
+
+
+def _untracked(workdir: Path) -> set[str]:
+    """未跟踪且没被忽略的文件（-z 输出，怪文件名也不会拆错）。"""
+    from .common import git
+    out = git(workdir, "ls-files", "--others", "--exclude-standard", "-z").stdout or ""
+    return {x for x in out.split("\0") if x}
+
+
+def count_must_fix(review: str) -> int:
+    """只数「## 必须改」到下一个「##」之间形如「1. 」的行；「无」和正文里的「12.1 节」不算。"""
+    m = re.search(r"^##[ \t]*必须改[^\n]*\n(.*?)(?=^##[ \t]|\Z)", review or "", flags=re.M | re.S)
+    if not m:
+        return 0
+    return len(re.findall(r"^[ \t]*\d+(?:\.[ \t]|、)", m.group(1), flags=re.M))
+
+
+def _restore_after_review(ctx, before: str, untracked_before: set[str]) -> bool:
+    """审稿人只能读：它改了文件、提交了、或新建了文件，全部退回审稿前的状态。返回是否动过。"""
+    from .common import git
+    wd = ctx.workdir
+    moved = head(wd) != before
+    dirty = bool((git(wd, "status", "--porcelain", "--untracked-files=no").stdout or "").strip())
+    new_files = sorted(_untracked(wd) - untracked_before)
+    if not (moved or dirty or new_files):
+        return False
+    if moved or dirty:
+        git(wd, "reset", "--hard", before)
+    if new_files:
+        # reset --hard 不删未跟踪文件；只删审稿期间新出现的（遵守忽略规则，审稿前就有的不动）
+        for i in range(0, len(new_files), 200):
+            git(wd, "clean", "-f", "-d", "-q", "--", *new_files[i:i + 200])
+    ctx.log("审稿", "审稿会话动了文件，已退回审稿前的状态"
+                  + (f"（删掉新建的 {len(new_files)} 个文件）" if new_files else ""))
+    return True
+
+
 def review_and_fix(job: Job, *, fix_prompt_head: str, title: str) -> str | None:
     """改动较大时（默认 ≥200 行）：另开一个会话当审稿人（只读），再开一个会话按审稿意见改。
     返回给结果说明看的一小段（审了几条、改了什么）；没审就返回 None。"""
-    from .common import git
     ctx = job.ctx
     n = changed_lines(ctx.workdir, job.base)
     if n < review_threshold():
         return None
     ctx.log("审稿", f"这次改动有 {n} 行，先由另一个会话审一遍再交给你")
     before = head(ctx.workdir)
-    r = agent(job, REVIEW_PROMPT.format(base=job.base), title=f"{title} 审稿", step="审稿")
-    # 审稿人只能读：万一它改了文件或提交了，全部退回审稿前的状态
-    if head(ctx.workdir) != before or git(ctx.workdir, "status", "--porcelain", "--untracked-files=no").stdout.strip():
-        git(ctx.workdir, "reset", "--hard", before)
-        ctx.log("审稿", "审稿会话动了文件，已退回审稿前的状态")
+    untracked_before = _untracked(ctx.workdir)
+    runner = getattr(job, "runner", None)
+    saved = getattr(runner, "permission", None)
+    if runner is not None:
+        runner.permission = _merge_permission(saved, REVIEW_PERMISSION)   # 审稿会话：不许改文件、不许提交
+    try:
+        r = agent(job, REVIEW_PROMPT.format(base=job.base), title=f"{title} 审稿", step="审稿")
+    finally:
+        if runner is not None:
+            runner.permission = saved
+        _restore_after_review(ctx, before, untracked_before)
     review = (r.text or "").strip()
     try:
         logs = Path(ctx.out_dir) / "logs"
@@ -319,18 +376,17 @@ def review_and_fix(job: Job, *, fix_prompt_head: str, title: str) -> str | None:
         (logs / "审稿.md").write_text(review or "（审稿会话没有输出）", encoding="utf-8")
     except OSError:
         pass
-    must = review.split("## 可以不改")[0]
-    items = re.findall(r"^\s*\d+[.、]", must, flags=re.M)
-    if not review or not items:
+    n_must = count_must_fix(review)
+    if not review or not n_must:
         ctx.log("审稿", "审稿没有提出必须改的问题" if review else "审稿会话没有输出，跳过")
         return None
-    ctx.log("审稿", f"审稿提出 {len(items)} 条必须改的问题，交给智能体修改")
+    ctx.log("审稿", f"审稿提出 {n_must} 条必须改的问题，交给智能体修改")
     fix = agent(job, f"{fix_prompt_head}\n\n## 审稿意见（另一个会话审的）\n\n{review}\n\n"
                      "逐条处理「必须改」：能改的直接改；你确认审稿人说错了的（例如标签其实存在），可以不改，"
                      "但要在说明里写理由。「可以不改」的有余力再改。改完 git add 改过的文件并 git commit。"
                      "最后用 3～8 行中文列出：每条意见改了没有、改在哪。",
                 title=f"{title} 按审稿修改", step="按审稿修改")
-    return (f"自动审稿提出 {len(items)} 条必须改的问题，智能体已经按审稿意见改了一轮：\n\n"
+    return (f"自动审稿提出 {n_must} 条必须改的问题，智能体已经按审稿意见改了一轮：\n\n"
             + truncate((fix.text or "").strip(), 1500))
 
 

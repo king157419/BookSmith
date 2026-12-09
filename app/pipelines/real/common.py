@@ -15,6 +15,7 @@
 | BOOKSMITH_PPTMASTER_DIR | /opt/ppt-master | PPT Master 仓库位置 |
 | BOOKSMITH_AGENT_TIMEOUT | 1800 | 单次 OpenCode 运行的超时（秒） |
 | BOOKSMITH_BUILD_TIMEOUT | 1800 | 单次编译的超时（秒） |
+| BOOKSMITH_SANDBOX | auto | 智能体和编译是否换成隔离用户运行（auto / off / required，见 sandbox.py） |
 """
 from __future__ import annotations
 
@@ -130,22 +131,71 @@ class ProcResult:
 
 
 def _kill_tree(proc: subprocess.Popen) -> None:
+    """杀整个进程组。隔离运行的进程属于另一个用户，直接 kill 会 EPERM，kill_group 会借隔离程序去杀。"""
+    from .sandbox import kill_group
     try:
         if os.name == "posix":
-            os.killpg(proc.pid, signal.SIGTERM)
+            kill_group(proc.pid, signal.SIGTERM)
             try:
                 proc.wait(5)
             except subprocess.TimeoutExpired:
-                os.killpg(proc.pid, signal.SIGKILL)
+                kill_group(proc.pid, signal.SIGKILL)
         else:
             proc.kill()
     except (ProcessLookupError, PermissionError, OSError):
         pass
 
 
+# ---------------------------------------------------------------- 子进程环境（不带秘密）
+# 名字里带这些词的变量一律不传：模型 Key、Tavily Key、SECRET_KEY、各种令牌和密码
+_SECRET_NAME_RE = re.compile(r"KEY|TOKEN|SECRET|PASSW|CREDENTIAL|COOKIE|AUTH|PRIVATE", re.I)
+# 可能带令牌的仓库远程地址、模型服务地址（可能写成 https://user:token@host）
+_DROP_NAMES = {"BOOK_GIT_REMOTE", "BOOKSMITH_MODEL_BASE_URL", "GIT_ASKPASS", "SSH_ASKPASS", "SSH_AUTH_SOCK"}
+_URL_CRED_RE = re.compile(r"[a-z][a-z0-9+.-]*://[^/\s@]+@", re.I)
+
+
+def subprocess_env(base: dict | None = None) -> dict:
+    """流水线自己发起的子进程（编译、PPT 生成脚本）用的环境：从服务的环境里去掉秘密。
+    PATH、LANG、TZ、TEXINPUTS、BOOKSMITH_PPTMASTER_* 这类编译和导出要用的照常传下去。"""
+    env = {}
+    for k, v in (os.environ if base is None else base).items():
+        if (_SECRET_NAME_RE.search(k) or k in _DROP_NAMES or "REMOTE" in k.upper()
+                or _URL_CRED_RE.search(v or "")):
+            continue
+        env[k] = v
+    # TeX 写文件只许写当前目录 / 输出目录下、不许写点文件（texmf.cnf 默认就是 p，这里钉死）。
+    # 读文件没有对应的开关：TeX Live 2026 起 openin_any 已是空操作，读的限制靠隔离用户（sandbox.py）。
+    env["openout_any"] = "p"
+    return env
+
+
+def opencode_home() -> Path:
+    return env_path("BOOKSMITH_OPENCODE_HOME", data_dir() / "opencode").resolve()
+
+
 def run_proc(cmd: list[str] | str, cwd: Path, ctx: Ctx | None = None, timeout: int = 1800,
-             env: dict | None = None, shell: bool = False) -> ProcResult:
-    """运行命令，合并 stdout/stderr；每秒检查一次取消；超时杀整个进程组。"""
+             env: dict | None = None, shell: bool = False, sandbox: bool | None = None) -> ProcResult:
+    """运行命令，合并 stdout/stderr；每秒检查一次取消；超时杀整个进程组。
+    env=None：用 subprocess_env()（不带 Key、令牌等秘密）。
+    sandbox=None：有任务 worktree（ctx.workdir）时以隔离用户运行（见 sandbox.py），处理的是智能体写的内容。"""
+    from .sandbox import open_sandbox
+    if env is None:
+        env = subprocess_env()
+    workdir = getattr(ctx, "workdir", None) if ctx is not None else None
+    if sandbox is None:
+        sandbox = workdir is not None and not shell and isinstance(cmd, list)
+    sb = open_sandbox(ctx, Path(workdir), home=opencode_home(), data=data_dir()) if sandbox and workdir else None
+    if sb is not None and sb.active:
+        cmd = sb.wrap(cmd)
+        env = sb.env(env)
+    try:
+        return _run_proc(cmd, cwd, ctx, timeout, env, shell)
+    finally:
+        if sb is not None:
+            sb.__exit__(None, None, None)
+
+
+def _run_proc(cmd, cwd: Path, ctx: Ctx | None, timeout: int, env: dict | None, shell: bool) -> ProcResult:
     t0 = time.time()
     kw = {"start_new_session": True} if os.name == "posix" else {}
     proc = subprocess.Popen(cmd, cwd=str(cwd), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -234,7 +284,10 @@ def build(ctx: Ctx, workdir: Path, *, chapter: int | None = None, file: str | No
             pdf.unlink()
         except OSError:
             pass
-    r = run_proc(build_cmd(workdir, args), workdir, ctx, timeout=timeout)
+    # 编译的是智能体写的 TeX：以隔离用户运行，\input{/data/...} 之类读不到服务器上的秘密。
+    # 设了 BOOKSMITH_BUILD_PREFIX（宿主机上借 docker run 调试）时不隔离：那是另一套环境。
+    prefixed = bool(os.environ.get("BOOKSMITH_BUILD_PREFIX", "").strip())
+    r = run_proc(build_cmd(workdir, args), workdir, ctx, timeout=timeout, sandbox=not prefixed)
     out = r.output
     if r.timed_out:
         out += f"\n编译超时（>{timeout}s），已终止。"

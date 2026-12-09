@@ -11,6 +11,19 @@
 # 默认不装，课件预览改用 PyMuPDF 渲染 SVG。
 
 ARG BASE_IMAGE=booksmith-base
+
+# ---------- 隔离程序 bs-sandbox（见 scripts/bs_sandbox.c、app/pipelines/real/sandbox.py）：单独一层编译，gcc 不进最终镜像 ----------
+FROM ${BASE_IMAGE} AS sandbox-build
+ARG UID=1000
+ARG GID=1000
+ARG AGENT_UID=1001
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends gcc libc6-dev \
+ && rm -rf /var/lib/apt/lists/*
+COPY scripts/bs_sandbox.c /tmp/bs_sandbox.c
+RUN gcc -O2 -Wall -Werror -static -DBS_SERVICE_UID=${UID} -DBS_AGENT_UID=${AGENT_UID} -DBS_AGENT_GID=${GID} \
+      -o /tmp/bs-sandbox /tmp/bs_sandbox.c
+
 FROM ${BASE_IMAGE}
 
 ARG TARGETARCH
@@ -22,6 +35,7 @@ ARG PPTMASTER_URL=https://github.com/hugohe3/ppt-master/releases/download/${PPTM
 ARG WITH_LIBREOFFICE=0
 ARG UID=1000
 ARG GID=1000
+ARG AGENT_UID=1001
 
 ENV LANG=C.UTF-8 LC_ALL=C.UTF-8 DEBIAN_FRONTEND=noninteractive PYTHONUNBUFFERED=1
 
@@ -61,7 +75,14 @@ RUN pip3 install --no-cache-dir --break-system-packages -i "${PIP_INDEX}" \
 
 # ---------- 运行用户（与宿主机上书稿、数据目录的属主一致） ----------
 RUN groupadd -g ${GID} booksmith 2>/dev/null || true \
- && useradd -m -u ${UID} -g ${GID} -s /bin/bash booksmith 2>/dev/null || true
+ && useradd -m -u ${UID} -g ${GID} -s /bin/bash booksmith 2>/dev/null || true \
+ && useradd -M -d /nonexistent -u ${AGENT_UID} -g ${GID} -s /usr/sbin/nologin bsagent 2>/dev/null || true
+
+# ---------- 隔离用户：智能体和编译以 bsagent（uid 1001，与服务同组）运行，读不到只给服务本人的凭据和密钥 ----------
+# root 属主 + setuid，只给服务的组执行；程序自己只接受 uid ${UID} 调用，并设 no_new_privs。
+COPY --from=sandbox-build /tmp/bs-sandbox /usr/local/libexec/booksmith/bs-sandbox
+RUN chown root:${GID} /usr/local/libexec/booksmith/bs-sandbox \
+ && chmod 4750 /usr/local/libexec/booksmith/bs-sandbox
 
 # ---------- 应用代码（skills 运行时从 /skills 挂载；镜像里也带一份做兜底） ----------
 WORKDIR /app
@@ -80,7 +101,9 @@ ENV BOOKSMITH_HOME=/app \
     PORT=8100 \
     HOST=0.0.0.0 \
     NPM_CONFIG_REGISTRY=https://registry.npmmirror.com \
-    GIT_TERMINAL_PROMPT=0
+    GIT_TERMINAL_PROMPT=0 \
+    BOOKSMITH_SANDBOX=auto \
+    BOOKSMITH_SANDBOX_HELPER=/usr/local/libexec/booksmith/bs-sandbox
 
 USER ${UID}:${GID}
 EXPOSE 8100

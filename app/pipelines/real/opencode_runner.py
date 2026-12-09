@@ -23,6 +23,9 @@
   每个任务开始时重置 ~/.booksmith/websearch.json（次数上限 + 调用记录），收尾时读出来记进说明和 cost。
   不允许检索的任务：删掉 tavily.key，并用 OPENCODE_PERMISSION 把这两条放行规则改成 deny
   （OpenCode 合并配置时同名键保留原位置，所以后面的 "*>*" 等拒绝规则仍然生效）。
+- 隔离（sandbox.py）：OpenCode 经 bs-sandbox 以隔离用户（uid 1001）启动，它跑的 bash / git / 编译都继承这个身份，
+  读不到凭据目录、签名密钥、数据库和服务进程的 /proc。模型 Key 临时文件给组读；auth.json、tavily.key
+  交给隔离用户持有（OpenCode 会 chmod auth.json，websearch.py 只认属主自己的 0600 key），运行后改回 / 删掉。
 """
 from __future__ import annotations
 
@@ -40,6 +43,7 @@ from urllib.parse import urlsplit
 from ..base import Ctx, PipelineCancelled
 from .common import (DEFAULT_EXCLUDES, Usage, _kill_tree, add_secret, booksmith_home, data_dir,
                      ensure_excludes, env_path, int_env, mask, skills_dir, truncate)
+from .sandbox import git_config_env, open_sandbox
 
 WEBSEARCH_SCRIPT = "/app/scripts/websearch.py"
 PLAN_STATUSES = ("pending", "in_progress", "completed", "cancelled")
@@ -196,7 +200,11 @@ class OpenCodeRunner:
             "GIT_AUTHOR_NAME": "BookSmith", "GIT_AUTHOR_EMAIL": "booksmith@localhost",
             "GIT_COMMITTER_NAME": "BookSmith", "GIT_COMMITTER_EMAIL": "booksmith@localhost",
             "GIT_TERMINAL_PROMPT": "0", "GIT_PAGER": "cat", "PAGER": "cat",
+            # 不读 /etc/gitconfig；git 设置走命令行级（safe.directory、关掉 hooks / fsmonitor 等，见 sandbox.py）
+            "GIT_CONFIG_NOSYSTEM": "1",
+            **git_config_env(),
         })
+        self._key_dir = key_dir            # 隔离运行时要给隔离用户读（模型 Key 的临时文件在这里）
         if os.name == "nt":
             # OpenCode 使用的 Bun 在 Windows 上需要 SystemRoot 才能发起 HTTP 请求。
             env.update(SystemRoot=os.environ["SYSTEMROOT"], USERPROFILE=str(h),
@@ -399,11 +407,24 @@ class OpenCodeRunner:
         finish_reason = [None]
         cur_texts: dict[str, str] = {}
         errors: list[str] = []
+        # 隔离：OpenCode 和它启动的 bash / git / 编译都以隔离用户运行，读不到凭据目录、签名密钥、数据库（见 sandbox.py）
+        sb = open_sandbox(self.ctx, self.workdir, home=self.home, data=data_dir())
+        tavily_key = self.home / ".booksmith" / "tavily.key"
+        if sb.active:
+            kd = getattr(self, "_key_dir", None)
+            if kd:
+                sb.share(Path(kd), 0o750)
+                sb.share(Path(kd) / "model.key", 0o640)
+            if self.oauth:
+                sb.handover(self._auth_file())   # OpenCode 刷新令牌后要自己 chmod 这个文件
+            sb.handover(tavily_key, 0o600)       # websearch.py 只认属主自己的 0600 key 文件
+            cmd = sb.wrap(cmd)
         try:
             proc = subprocess.Popen(cmd, cwd=str(self.workdir), env=env, stdin=subprocess.DEVNULL,
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kw)
         except FileNotFoundError:
             res.error = f"找不到 OpenCode 可执行文件：{self.bin}"
+            sb.__exit__(None, None, None)
             return res
 
         stderr_chunks: list[bytes] = []
@@ -504,6 +525,10 @@ class OpenCodeRunner:
             th_e.join(5)
             err_text = mask(b"".join(stderr_chunks).decode("utf-8", errors="replace"))
             err_path.write_text(err_text, encoding="utf-8")
+            if self.oauth:
+                sb.reclaim(self._auth_file())        # 刷新后的令牌改回服务可读，_collect_auth 才能存回去
+            sb.discard(tavily_key)                   # 下次运行前 _env 会重新写
+            sb.__exit__(None, None, None)
 
         res.returncode = proc.returncode
         res.seconds = time.time() - t0

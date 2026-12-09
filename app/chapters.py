@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import posixpath
 import re
 
 _CH_PATH = re.compile(r"^(?:chapters|exercises|slides)/ch0*(\d+)(?:/|$)")
@@ -15,8 +16,12 @@ _SPLIT = re.compile(r"\s*[|｜\t]\s*")
 
 
 def chapter_of_path(path: str) -> int | None:
-    """书稿里的文件属于第几章；公共文件返回 None。"""
-    p = (path or "").replace("\\", "/").lstrip("./")
+    """书稿里的文件属于第几章；公共文件返回 None。
+    路径应来自 `git ... -z`（原样、不转义）；这里再规范化一次（去掉 ./、重复的 /），免得写法不同绕过分章检查。"""
+    p = posixpath.normpath((path or "").replace("\\", "/"))
+    while p.startswith("./"):
+        p = p[2:]
+    p = p.lstrip("/")
     m = _CH_PATH.match(p)
     if m:
         return int(m.group(1))

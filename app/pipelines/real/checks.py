@@ -77,20 +77,42 @@ def add_stats(a: dict, b: dict) -> dict:
 
 
 # ---------------------------------------------------------------- 改动清单
-def changed_files(workdir: Path, base: str | None = None) -> list[tuple[str, str]]:
-    """[(状态, 路径)]：相对 merge-base 的已提交改动 + 未提交改动 + 未跟踪文件。"""
+def changes(workdir: Path, base: str | None = None) -> list[tuple[str, str, str | None]]:
+    """[(状态, 路径, 改名前的路径)]：相对 merge-base 的已提交改动 + 未提交改动 + 未跟踪文件。
+    用 -z 输出解析（带引号、换行、制表符的怪文件名也不会拆错或被转义成别的路径）；
+    识别改名/搬动（状态 R，第三项是旧路径），按目录重组时搬动的文件不再被当成新增。"""
     base = base or merge_base(workdir)
-    seen: dict[str, str] = {}
-    p = git(workdir, "diff", "--name-status", "--no-renames", base)
-    for line in p.stdout.splitlines():
-        if "\t" in line:
-            st, path = line.split("\t", 1)
-            seen[path] = st[0]
-    p = git(workdir, "ls-files", "--others", "--exclude-standard")
-    for path in p.stdout.splitlines():
-        if path.strip():
-            seen.setdefault(path.strip(), "A")
-    return sorted(((st, path) for path, st in seen.items()), key=lambda x: x[1])
+    seen: dict[str, tuple[str, str | None]] = {}
+    toks = (git(workdir, "diff", "--name-status", "-z", "-M", base).stdout or "").split("\0")
+    i = 0
+    while i < len(toks):
+        st = toks[i]
+        if not st:
+            i += 1
+            continue
+        if st[0] in "RC" and i + 2 < len(toks):
+            old, new = toks[i + 1], toks[i + 2]
+            i += 3
+            seen[new] = ("R" if st[0] == "R" else "A", old if st[0] == "R" else None)
+        elif i + 1 < len(toks):
+            seen[toks[i + 1]] = (st[0], None)
+            i += 2
+        else:
+            break
+    for path in (git(workdir, "ls-files", "--others", "--exclude-standard", "-z").stdout or "").split("\0"):
+        if path:
+            seen.setdefault(path, ("A", None))
+    return sorted(((st, path, old) for path, (st, old) in seen.items()), key=lambda x: x[1])
+
+
+def changed_files(workdir: Path, base: str | None = None) -> list[tuple[str, str]]:
+    """[(状态, 路径)]。改名/搬动的文件记两条：旧路径（D）和新路径（R），这样禁改清单、章节分工对两头都查。"""
+    out: dict[str, str] = {}
+    for st, path, old in changes(workdir, base):
+        out[path] = st
+        if old:
+            out.setdefault(old, "D")
+    return sorted(((st, p) for p, st in out.items()), key=lambda x: x[1])
 
 
 def files_at(workdir: Path, rev: str) -> list[str]:
@@ -230,7 +252,19 @@ class CheckReport:
         return out
 
 
-FORBIDDEN = ("bookstyle.sty", "bookbook.sty", "pandoc-shim.tex", "fonts.tex", "tools/", "素材/")
+# 不许改的文件。figs/ 不限制：新书的图在各章 chapters/chN/figs/ 和顶层 figs/ 都有，任务常要加图、改图；
+# 改别人章里的图由章节分工检查拦，顶层 figs/ 是公共目录。
+FORBIDDEN = ("bookstyle.sty", "bookbook.sty", "pandoc-shim.tex", "fonts.tex", "tools/", "素材/", ".github/")
+# 不论在哪一层目录都不许改：git 的属性、忽略规则、子模块（.gitattributes 能配 filter/diff 驱动，.gitignore 能藏文件）
+FORBIDDEN_NAMES = (".gitattributes", ".gitignore", ".gitmodules")
+
+# main.tex 里引入各章的行：\chapterfile{N}（编译脚本按它找章），或直接 \input/\include chapters/chN/...
+_MAIN_CH_RE = re.compile(r"\\chapterfile\{\s*(\d+)\s*\}|\\(?:input|include)\{\s*chapters/ch0*(\d+)/")
+
+
+def main_chapters(text: str) -> set[int]:
+    """main.tex 里（注释以外）引入了哪些章。"""
+    return {int(a or b) for a, b in _MAIN_CH_RE.findall(strip_comments(text or ""))}
 
 
 def run_checks(workdir: Path, *, allow_shrink: bool = False, build_logs: list[str] | None = None,
@@ -238,6 +272,8 @@ def run_checks(workdir: Path, *, allow_shrink: bool = False, build_logs: list[st
                allowed_chapters: list[int] | None = None) -> CheckReport:
     base = base or merge_base(workdir)
     rep = CheckReport()
+    detail = changes(workdir, base)
+    renamed_from = {p: old for _, p, old in detail if old}
     rep.changed = changed_files(workdir, base)
     units = {u for _, p in rep.changed if (u := unit_of(p))}
     if units:
@@ -261,10 +297,23 @@ def run_checks(workdir: Path, *, allow_shrink: bool = False, build_logs: list[st
             rep.forbidden.append(p)
         if Path(p).name == "ACCEPTED":
             rep.forbidden.append(p)
+        if Path(p).name in FORBIDDEN_NAMES and not any(p == f or p.startswith(f) for f in allowed_forbidden):
+            rep.forbidden.append(p)
         if p.startswith(("tex/",)) or "/notes/" in p and not p.endswith((".md",)) or "/review/" in p:
             rep.forbidden.append(p)
     from ...chapters import outside
     rep.forbidden += [f"{p}（不是提交人负责的章）" for p in outside([p for _, p in rep.changed], allowed_chapters)]
+    # main.tex 里删掉（或注释掉、改掉）引入某章的行，那一整章就从书里消失了：只许删自己负责的章
+    if any(p == "main.tex" for _, p in rep.changed):
+        mt = workdir / "main.tex"
+        now = main_chapters(mt.read_text(encoding="utf-8", errors="replace")) if mt.is_file() else set()
+        gone = sorted(main_chapters(read_at(workdir, base, "main.tex")) - now)
+        if gone:
+            if allowed_chapters is None:
+                rep.notes.append("main.tex 去掉了" + "、".join(f"第 {n} 章" for n in gone) + "的引入行（请审核人确认）")
+            else:
+                rep.forbidden += [f"main.tex 去掉了第 {n} 章的引入行（不是提交人负责的章）"
+                                  for n in gone if n not in set(allowed_chapters)]
     rep.forbidden = sorted(set(rep.forbidden))
 
     # 引用
@@ -285,7 +334,9 @@ def run_checks(workdir: Path, *, allow_shrink: bool = False, build_logs: list[st
         if st == "D" or not _structure_target(p) or not (workdir / p).is_file():
             continue
         now = structure_issues((workdir / p).read_text(encoding="utf-8", errors="replace"))
-        old = structure_issues(read_at(workdir, base, p)) if st != "A" else set()
+        # 搬动/改名的文件拿旧路径的内容做基线：原来就有的问题不算这次引入的
+        old_path = renamed_from.get(p, p)
+        old = structure_issues(read_at(workdir, base, old_path)) if st != "A" else set()
         for issue in sorted(now - old):
             if issue == "lead":
                 rep.structure.append(f"{p} 第一个标题之前有正文或图，编译后会接到上一小节末尾"

@@ -215,16 +215,20 @@ def _run_proc(cmd, cwd: Path, ctx: Ctx | None, timeout: int, env: dict | None, s
     th = threading.Thread(target=reader, daemon=True)
     th.start()
     timed_out = False
-    while proc.poll() is None:
-        if ctx is not None and ctx.cancelled():
+    try:
+        while proc.poll() is None:
+            if ctx is not None and ctx.cancelled():
+                _kill_tree(proc)
+                th.join(2)
+                raise PipelineCancelled()
+            if time.time() - t0 > timeout:
+                timed_out = True
+                _kill_tree(proc)
+                break
+            time.sleep(0.5)
+    finally:
+        if proc.poll() is None:      # 意外出错退出循环：同样杀掉（隔离用户的进程要借 kill_group 才杀得掉）
             _kill_tree(proc)
-            th.join(2)
-            raise PipelineCancelled()
-        if time.time() - t0 > timeout:
-            timed_out = True
-            _kill_tree(proc)
-            break
-        time.sleep(0.5)
     th.join(5)
     out = b"".join(chunks).decode("utf-8", errors="replace")
     return ProcResult(proc.returncode if proc.returncode is not None else -9, mask(out),

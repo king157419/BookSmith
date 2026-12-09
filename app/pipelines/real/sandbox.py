@@ -139,6 +139,60 @@ def kill_group(pgid: int, sig: int) -> bool:
             return False
 
 
+# ---------------------------------------------------------------- 服务接手前：隔离用户建的文件补上组读写
+# 以隔离用户运行：把它自己建的目录补 g+rwx、文件补 g+rw（属主可执行的同时 g+x）；不跟随符号链接，别人的文件不动。
+_HAND_BACK_CODE = """import os,stat,sys
+me=os.getuid()
+def fix(p,isdir):
+    try:
+        st=os.lstat(p)
+    except OSError:
+        return
+    if stat.S_ISLNK(st.st_mode) or st.st_uid!=me:
+        return
+    m=stat.S_IMODE(st.st_mode)
+    n=m|(0o070 if isdir else 0o060)
+    if not isdir and m&0o100:
+        n|=0o010
+    if n!=m:
+        try:
+            os.chmod(p,n)
+        except OSError:
+            pass
+for root in sys.argv[1:]:
+    for d,ds,fs in os.walk(root,onerror=lambda e:None,followlinks=False):
+        fix(d,True)
+        for f in fs:
+            fix(os.path.join(d,f),False)
+"""
+
+
+def hand_back(*paths) -> None:
+    """服务要在这些目录里自己动手之前调用（提交半成品、合并主干、审稿后 reset/clean、删 worktree）：
+    智能体（隔离用户）偶尔会建出只有它自己能读写的文件或目录（0600/0700，比如先写临时文件再改名），
+    服务虽然同组也读不了、删不掉，git add / reset / worktree remove 就会报权限错误。这里借 bs-sandbox 以隔离用户
+    给它自己的文件补上组读写。别的任务的 worktree 根目录可能被收紧成 0700（见 _harden_data），先给组放开读和进入。
+    不能隔离（开发机、没装隔离程序）时什么都不做。"""
+    ok, _, _ = probe()
+    if not ok:
+        return
+    roots = []
+    for p in paths:
+        if not p:
+            continue
+        p = Path(p)
+        if p.is_dir() and not p.is_symlink():
+            _chmod(p, add=0o050)
+            roots.append(str(p))
+    if not roots:
+        return
+    try:
+        subprocess.run([helper_path(), sys.executable, "-I", "-c", _HAND_BACK_CODE, *roots],
+                       capture_output=True, timeout=300, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
 # ---------------------------------------------------------------- 改权限的小工具（只改自己的文件，不跟随符号链接）
 def _chmod(p, *, add: int = 0, remove: int = 0, exact: int | None = None, mirror_x: bool = False) -> None:
     try:

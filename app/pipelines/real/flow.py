@@ -351,7 +351,9 @@ def count_must_fix(review: str) -> int:
 def _restore_after_review(ctx, before: str, untracked_before: set[str]) -> bool:
     """审稿人只能读：它改了文件、提交了、或新建了文件，全部退回审稿前的状态。返回是否动过。"""
     from .common import git
+    from .sandbox import hand_back
     wd = ctx.workdir
+    hand_back(wd)              # 审稿会话（隔离用户）建的文件先补上组读写，下面 status / reset / clean 才不会碰到权限错误
     moved = head(wd) != before
     dirty = bool((git(wd, "status", "--porcelain", "--untracked-files=no").stdout or "").strip())
     new_files = sorted(_untracked(wd) - untracked_before)

@@ -53,6 +53,15 @@ def git(args: list[str], cwd: Path | str, check: bool = True, timeout: int = 300
     return p
 
 
+def _hand_back(path: Path | str) -> None:
+    """服务在 worktree 里跑 git 之前：把智能体（隔离用户）建的文件补上组读写，免得权限错误（见 sandbox.hand_back）。"""
+    try:
+        from .pipelines.real.sandbox import hand_back
+        hand_back(path)
+    except Exception:
+        pass
+
+
 class BookRepo:
     def __init__(self, repo_dir: Path | str, worktrees_dir: Path | str,
                  base_branch: str = "master", remote: str = ""):
@@ -96,6 +105,8 @@ class BookRepo:
             return path
 
     def _remove_worktree_dir(self, path: Path) -> None:
+        if path.exists():
+            _hand_back(path)
         git(["worktree", "remove", "--force", str(path)], self.repo, check=False)
         if path.exists():
             shutil.rmtree(path, ignore_errors=True)
@@ -113,6 +124,7 @@ class BookRepo:
     @staticmethod
     def commit_all(workdir: Path | str, message: str) -> bool:
         """把 worktree 里所有改动提交；没有改动返回 False。流水线可直接调用。"""
+        _hand_back(workdir)
         git(["add", "-A"], workdir)
         if git(["diff", "--cached", "--quiet"], workdir, check=False).returncode == 0:
             return False
@@ -204,6 +216,7 @@ class BookRepo:
         这样工作区里永远不会留下 <<<<<<< 冲突标记，也不需要智能体有 merge 权限。"""
         path = Path(path)
         with _lock:
+            _hand_back(path)
             if git(["merge-base", "--is-ancestor", self.base, "HEAD"], path, check=False).returncode == 0:
                 return {"status": "uptodate", "conflicts": [], "own_diff": "", "error": ""}
             old_head = git(["rev-parse", "HEAD"], path).stdout.strip()
@@ -248,6 +261,7 @@ class BookRepo:
         path = Path(path)
         done: list[str] = []
         with _lock:
+            _hand_back(path)
             gd = self._git_dir(path)
             if gd and gd.is_dir():
                 for lock in gd.glob("*.lock"):

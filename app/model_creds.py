@@ -338,6 +338,21 @@ def resolve_public(host: str, port: int) -> list[str]:
     return ips
 
 
+def ensure_public_base_url(cred: dict | None) -> None:
+    """任务运行前再查一次：自带 Key 的自定义接口地址，解析出来必须全是公网地址（保存时查过，但域名之后可能被改指到内网）。
+    内置服务商的固定地址不查。不通过抛 CredError（错误信息是给同学看的大白话）。"""
+    if not cred or cred.get("mode") != "key":
+        return
+    base = str(cred.get("base_url") or "").strip().rstrip("/")
+    if not base:
+        return
+    preset = PRESET_BY_ID.get(str(cred.get("preset") or ""))
+    if preset is not None and preset[0] != "custom" and base == str(preset[2]).rstrip("/"):
+        return
+    _scheme, host, port, _path = _split_custom_url(base)
+    resolve_public(host, port)
+
+
 class _PinnedHTTP(http.client.HTTPConnection):
     """连到事先查过的 IP（防止查完地址后域名又被解析到内网），Host 头仍是原域名。"""
 

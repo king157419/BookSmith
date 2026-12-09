@@ -95,8 +95,12 @@ def test_member_must_configure_model_when_real(admin_client: Client, monkeypatch
     r = m.new_task()
     assert r.status_code == 400 and "我的模型" in r.text
     assert "还没有配置自己的模型" in m.get("/tasks/new").text
-    # 管理员没配也能用服务器的
-    assert c.new_task().status_code == 303
+    # 管理员没配也一样：任何情况下都不用服务器的 Key 垫付（和 worker 一致）
+    assert c.new_task().status_code == 400
+    c.app.state.settings.shared_model_for = "all"     # 老的「全员共用服务器模型」开关也不再放行
+    assert m.new_task().status_code == 400
+    assert "服务器" not in m.get("/me/model").text.split("还没配")[1][:80]
+    c.app.state.settings.shared_model_for = "admin"
 
     monkeypatch.setattr(model_creds, "test_key", lambda cred: "测试通过")
     r = m.post("/me/model/key", {"preset": "deepseek", "model_id": "", "api_key": "sk-member-secret-4321"})

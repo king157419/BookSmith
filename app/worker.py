@@ -30,7 +30,8 @@ from . import chapters, pipelines
 from .bookrepo import BookRepo, RepoError, branch_name
 from .config import Settings
 from .db import ARTIFACT_KINDS, DB
-from .model_creds import MODE_LABELS, CredStore, copilot_models, describe, free_cred, pick_copilot_model
+from .model_creds import (MODE_LABELS, CredError, CredStore, copilot_models, describe, ensure_public_base_url,
+                          free_cred, pick_copilot_model)
 from .pipelines.base import RESULT_STATUSES, Ctx, PipelineCancelled, Result, TaskTimedOut
 
 log = logging.getLogger("booksmith.worker")
@@ -198,6 +199,13 @@ class Worker:
             return user_cancelled()
 
         logf("worker", "开始执行")
+        # 提交人账号已被管理员停用：不跑，直接取消（排队时停用的也在这里拦下）
+        owner_row = db.get_user(task["user_id"])
+        if owner_row is not None and owner_row.get("disabled"):
+            msg = "提交人账号已停用，任务没有运行，已取消。"
+            logf("worker", msg, "warn")
+            db.update_task(tid, expect_status="running", status="cancelled", summary=msg)
+            return
         self.recover_leftover_auth()
         pipeline = pipelines.get_pipeline(task["kind"])
         if pipeline is None:
@@ -234,6 +242,14 @@ class Worker:
             if cred is None:
                 self._finish_failed(tid, "提交人登录的 GitHub 账号没有可用的 Copilot 模型（可能没开通 Copilot 或额度用完）。"
                                          "请在「我的模型」里换成 API Key，或换一个开通了 Copilot 的账号，再写意见继续修改。")
+                return
+        if cred and cred.get("mode") == "key":
+            # 自带 Key 的自定义接口地址：开工前再查一次只许公网（域名可能保存后被改指到内网）
+            try:
+                ensure_public_base_url(cred)
+            except CredError as e:
+                self._finish_failed(tid, f"「我的模型」里填的接口地址这次没通过安全检查：{e} 为了安全，任务没有运行。"
+                                         "请到「我的模型」改成服务商的公网地址，再写意见继续修改。")
                 return
         if cred:
             logf("worker", f"使用提交人自己的模型：{model_label(cred)}")

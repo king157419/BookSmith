@@ -523,6 +523,12 @@ class DB:
             out.setdefault(r["branch"], []).append(dict(r))
         return out
 
+    def tasks_with_attachments(self) -> list[dict]:
+        """带上传附件的任务（定期清理附件用）：id、状态、更新时间、params。"""
+        with self.conn() as c:
+            rows = c.execute("SELECT * FROM tasks WHERE params_json LIKE '%\"attachments\"%' ORDER BY id").fetchall()
+        return [task_to_dict(r) for r in rows]
+
     def task_status_map(self, ids: list[int]) -> dict[int, str]:
         if not ids:
             return {}

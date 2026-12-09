@@ -30,7 +30,7 @@ from starlette.datastructures import FormData, UploadFile
 from . import auth, chapters, model_creds, pipelines
 from .bookrepo import BookRepo, RepoError
 from .config import Settings, load_dotenv
-from .db import ACTIVE_STATUSES, DB, KINDS, TZ, UsernameTaken, parse_ts, valid_rects
+from .db import ACTIVE_STATUSES, DB, FINAL_STATUSES, KINDS, TZ, UsernameTaken, parse_ts, valid_rects
 from .render import clean_summary, parse_diff, render_markdown
 from .worker import Worker
 
@@ -263,11 +263,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return user["role"] == "admin" or task["user_id"] == user["id"]
 
     def model_missing(user_id: int) -> bool:
-        """真实流水线 + 只许管理员用服务器密钥时，成员必须先配自己的模型。"""
-        if settings.pipelines != "real" or settings.shared_model_for == "all" or settings.member_default_model:
+        """真实流水线下，没配自己的模型、服务器也没设免费模型时，必须先配模型才能提交。
+        硬规矩：任何情况下（包括管理员、BOOKSMITH_SHARED_MODEL=all）都不用服务器上的 Key 给任务垫付，和 worker 一致。"""
+        if settings.pipelines != "real" or settings.member_default_model:
             return False
-        u = db.get_user(user_id)
-        return bool(u) and u["role"] != "admin" and creds.get(user_id) is None
+        return creds.get(user_id) is None
 
     def model_options(user_id: int) -> tuple[list[tuple[str, str]], str]:
         """新建任务页的模型下拉框：(值, 显示名) 列表和默认值。像 Claude 一样每个任务可以选模型。"""
@@ -322,6 +322,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         "foreign": allowed is not None and n not in allowed})
         return out
 
+    PURGED_TEXT = "文件已过期清理（任务结束超过 30 天，PDF 已删除；说明和改动对比还在）。"
     NEED_MODEL = "请先在「我的模型」里填自己的 API Key，或登录 GitHub Copilot / ChatGPT 账号。"
 
     def load_task(user: dict, task_id: int, edit: bool = False) -> dict:
@@ -797,7 +798,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         parsed = None
         if diff_art and Path(diff_art["path"]).is_file():
             parsed = parse_diff(Path(diff_art["path"]).read_text(encoding="utf-8", errors="replace"))
-        pdfs = [a for a in artifacts if a["kind"] == "pdf"]
+        pdfs = [a for a in artifacts if a["kind"] == "pdf" and not a.get("purged_at")]
         events = db.events_after(task_id, 0, limit=2000)
         parent = db.get_task(task["parent_id"]) if task.get("parent_id") else None
         children = db.child_tasks(task_id)
@@ -833,10 +834,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "flow": {"kind": flow["kind"], "user_code": flow["user_code"],
                      "verify_url": flow["verify_url"]} if flow else None,
             "error": error, "form": form or {}, "is_admin": user["role"] == "admin",
-            "must_configure": settings.pipelines == "real" and settings.shared_model_for != "all"
-                              and not settings.member_default_model,
+            "must_configure": settings.pipelines == "real" and not settings.member_default_model,
             "free_default": (settings.member_default_model.partition("/")[2] or settings.member_default_model)
-                            if settings.pipelines == "real" and settings.shared_model_for != "all" else "",
+                            if settings.pipelines == "real" else "",
         }, status_code)
 
     @app.get("/me/model")
@@ -1152,6 +1152,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         art = db.get_artifact(artifact_id)
         if art is None or art["task_id"] != task_id:
             raise HTTPException(404, "产物不存在。")
+        if art.get("purged_at"):
+            raise HTTPException(410, PURGED_TEXT)
         path = Path(art["path"]).resolve()
         allowed_root = (settings.tasks_dir / str(task_id)).resolve()
         if allowed_root not in path.parents or not path.is_file():
@@ -1166,7 +1168,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not (0 <= index < len(atts)):
             raise HTTPException(404, "附件不存在。")
         path = Path(atts[index]["path"]).resolve()
-        if (settings.data_dir / "uploads").resolve() not in path.parents or not path.is_file():
+        if (settings.data_dir / "uploads").resolve() not in path.parents:
+            raise HTTPException(404, "附件文件不存在。")
+        if not path.is_file():
+            if task["status"] in FINAL_STATUSES and not path.exists():
+                raise HTTPException(410, "附件已过期清理（任务结束超过 30 天）。")
             raise HTTPException(404, "附件文件不存在。")
         return _send_file(path, atts[index]["name"], True)
 
@@ -1180,6 +1186,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "status_label": STATUS_LABELS.get(task["status"]), "branch": task["branch"],
             "parent_id": task["parent_id"], "summary": task["summary"],
             "artifacts": [{"id": a["id"], "name": a["name"], "kind": a["kind"],
+                           "purged": bool(a.get("purged_at")),
                            "url": url(f"/tasks/{task_id}/artifacts/{a['id']}")}
                           for a in db.list_artifacts(task_id)],
             "children": [c["id"] for c in db.child_tasks(task_id)],

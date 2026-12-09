@@ -54,6 +54,11 @@ from .sandbox import git_config_env, open_sandbox
 WEBSEARCH_SCRIPT = "/app/scripts/websearch.py"
 PLAN_STATUSES = ("pending", "in_progress", "completed", "cancelled")
 WEBSEARCH_RULES = (f"python3 {WEBSEARCH_SCRIPT} search *", f"python3 {WEBSEARCH_SCRIPT} extract *")
+# 提示词整个走命令行参数：Linux 单个参数最长 128 KiB（MAX_ARG_STRLEN），超了 exec 报 E2BIG。
+# 超过这个字节数时，完整提示词写进 worktree 的 .opencode/task-prompt.md，命令行里只留开头一段。
+PROMPT_ARG_LIMIT = 100_000
+PROMPT_HEAD_BYTES = 60_000
+PROMPT_FILE = ".opencode/task-prompt.md"
 
 # 模型密钥通过 OpenCode 配置引用私有文件，避免被 bash 工具继承。
 PASS_ENV = ("PATH", "LANG", "LC_ALL", "TZ", "TERM",
@@ -457,6 +462,27 @@ class OpenCodeRunner:
             pass
         return newest
 
+    # ------------------------------------------------------------ 超长提示词
+    def _prompt_arg(self, prompt: str) -> str:
+        """提示词不长就原样返回；超过 PROMPT_ARG_LIMIT 字节时把完整提示词写进 .opencode/task-prompt.md，
+        返回开头一段加一句「先读完整说明」。.opencode/ 在 info/exclude 里，不会进提交；智能体只读不写。"""
+        f = self.workdir / PROMPT_FILE
+        raw = prompt.encode("utf-8")
+        if len(raw) <= PROMPT_ARG_LIMIT:
+            try:
+                if f.is_file() or f.is_symlink():
+                    f.unlink()             # 上一次的长提示词别留着，免得智能体读到旧任务
+            except OSError:
+                pass
+            return prompt
+        f.parent.mkdir(parents=True, exist_ok=True)
+        if f.is_symlink():
+            f.unlink()
+        f.write_text(prompt, encoding="utf-8")
+        head = raw[:PROMPT_HEAD_BYTES].decode("utf-8", errors="ignore")
+        return (head + "\n\n……（任务说明太长，命令行里只放了开头这一段）\n\n"
+                f"**完整的任务说明在 {PROMPT_FILE}，先读完再动手。**（用读文件工具读，它很长，可以分几段读。）")
+
     # ------------------------------------------------------------ 单次运行
     def _run_once(self, prompt: str, title: str, files: list[Path], step: str, env: dict) -> RunResult:
         self._n += 1
@@ -468,7 +494,7 @@ class OpenCodeRunner:
                "--title", title]
         for f in files:
             cmd += ["-f", str(f)]
-        cmd += ["--", prompt]
+        cmd += ["--", self._prompt_arg(prompt)]
         kw = {"start_new_session": True} if os.name == "posix" else {}
         t0 = time.time()
         res = RunResult(ok=False, events_path=ev_path)
@@ -606,6 +632,8 @@ class OpenCodeRunner:
                         break
                 time.sleep(0.5)
         finally:
+            if proc.poll() is None:              # 循环里意外出错（不是正常结束）：别把隔离用户的进程留在后台
+                _kill_tree(proc)
             th_o.join(10)
             th_e.join(5)
             err_text = mask(b"".join(stderr_chunks).decode("utf-8", errors="replace"))

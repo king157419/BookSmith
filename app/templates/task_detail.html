@@ -165,7 +165,11 @@
       <h2>产物下载</h2>
       <ul class="files">
         {% for a in artifacts %}
+        {% if a.purged_at %}
+        <li><span class="tag">{{ a.kind }}</span> <span class="muted">{{ a.name }}（已清理）</span></li>
+        {% else %}
         <li><span class="tag">{{ a.kind }}</span> <a href="{{ base }}/tasks/{{ task.id }}/artifacts/{{ a.id }}?download=1">{{ a.name }}</a></li>
+        {% endif %}
         {% endfor %}
       </ul>
     </section>

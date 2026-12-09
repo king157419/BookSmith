@@ -1,13 +1,16 @@
 """定期清理：磁盘只增不减的几样东西。worker 空闲时调用，每天最多一次（时间记在 DATA_DIR/cleanup-last.json）。
 
 原则：宁可少删不可错删。
-- 待审核、等确认大纲、运行中、排队中的任务一律不碰（它们的产物、worktree、分支都不动）。
+- 只动「已结束」（db.FINAL_STATUSES）的任务；待审核、合并中、等确认大纲、运行中、排队中，以及认不出的状态一律不碰
+  （它们的产物、worktree、分支、附件都不动）。
 - 已结束（已合并 / 已取消 / 失败 / 已打回）超过 BOOKSMITH_KEEP_ARTIFACT_DAYS 天（默认 30）的任务：
   删 PDF 产物（全书、预览）和 OpenCode 事件日志，说明、diff、课件 PPTX、错误日志都留着；
   数据库里把删掉的产物记上 purged_at。当前正式书稿那份全书 PDF、还挂着未处理批注的 PDF 不删。
 - 分支：同一分支上最后一个任务已取消、且整条链超过 BOOKSMITH_KEEP_CANCELLED_BRANCH_DAYS 天（默认 30）没动过的删掉；
   失败的还能「继续修改」，要 BOOKSMITH_KEEP_FAILED_BRANCH_DAYS 天（默认 60）。只删 BookSmith 自己建的 agent/ 分支。
-- worktree：已结束任务残留的检出删掉（失败任务先把没提交的改动提交到分支上）；运行中、排队中、待审核、等大纲的不碰。
+- worktree：已结束任务残留的检出删掉（失败任务先把没提交的改动提交到分支上）；没结束的不碰。
+- 上传的附件（DATA_DIR/uploads/<随机名>/）：引用这个目录的所有任务都已结束超过 BOOKSMITH_KEEP_ARTIFACT_DAYS 天才删；
+  打回 / 继续修改的子任务沿用父任务的附件，所以要整条链都结束才删。没有任何任务引用的目录对应不上，不删。
 - OpenCode 会话库：用 OpenCode 自带的 `opencode session list --format json` / `opencode session delete <id>`
   删 BOOKSMITH_KEEP_SESSION_DAYS 天（默认 30）以前的会话；有任务在跑时不做。OpenCode 自己的日志文件同样按天数删。
 - 每次清理在日志里记一行：删了什么、腾出多少。
@@ -31,7 +34,8 @@ from .db import FINAL_STATUSES, TZ
 log = logging.getLogger("booksmith.cleanup")
 
 PURGE_KINDS = ("pdf",)                     # 只删 PDF；PPTX 是课件任务唯一的成品，留着
-KEEP_STATUSES = ("queued", "running", "awaiting_outline", "awaiting_review")
+# 没结束的状态（只作说明用；清理一律按「在 FINAL_STATUSES 里才动」判断，新加的状态默认不碰）
+KEEP_STATUSES = ("queued", "running", "awaiting_outline", "awaiting_review", "merging")
 MAX_SESSION_DELETES = 200                  # 一次最多删这么多个会话（树莓派上每个要起一次 opencode）
 SESSION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_\-]{3,99}$")     # 不能以 - 开头（会被当成参数）
 
@@ -79,7 +83,7 @@ def sweep_worktrees(db, repo) -> dict:
     n, freed = 0, 0
     for tid in ids:
         st = statuses.get(tid)
-        if st is None or st in KEEP_STATUSES:       # 找不到任务记录的也不碰（宁可少删）
+        if st not in FINAL_STATUSES:                 # 没结束（含合并中）、找不到任务记录的都不碰（宁可少删）
             continue
         path = repo.worktree_path(tid)
         size = _size(path)
@@ -137,6 +141,39 @@ def purge_artifacts(settings, db, days: int, now: float | None = None) -> dict:
             except OSError:
                 pass
     return {"artifacts": n, "event_logs": logs, "artifact_bytes": freed}
+
+
+# ---------------------------------------------------------------- 上传的附件
+def purge_uploads(settings, db, days: int, now: float | None = None) -> dict:
+    """删「引用它的任务全都已结束超过 days 天」的附件目录。附件路径记在任务的 params.attachments[].path，
+    目录结构是 DATA_DIR/uploads/<随机名>/<文件>；对不上这个结构、或没有任务引用的目录一律不删。"""
+    before = cutoff(days, now)
+    root = (Path(settings.data_dir) / "uploads").resolve()
+    out = {"uploads": 0, "upload_bytes": 0}
+    if not root.is_dir():
+        return out
+    deletable: dict[Path, bool] = {}
+    for t in db.tasks_with_attachments():
+        old = t["status"] in FINAL_STATUSES and (t["updated_at"] or "") < before
+        for a in (t["params"].get("attachments") or []):
+            if not isinstance(a, dict) or not a.get("path"):
+                continue
+            try:
+                d = Path(str(a["path"])).resolve().parent
+            except (OSError, ValueError):
+                continue
+            if d.parent != root:
+                continue
+            deletable[d] = deletable.get(d, True) and old
+    for d, ok in sorted(deletable.items()):
+        if not ok or d.is_symlink() or not d.is_dir():
+            continue
+        size = _size(d)
+        shutil.rmtree(d, ignore_errors=True)
+        if not d.exists():
+            out["uploads"] += 1
+            out["upload_bytes"] += size
+    return out
 
 
 # ---------------------------------------------------------------- 分支
@@ -217,8 +254,16 @@ def clean_opencode_sessions(db, repo_dir: Path, days: int, now: float | None = N
         out["skipped"] = "找不到 opencode"
     else:
         env = _opencode_env(home)
+        # 会话库是智能体运行时（隔离用户）建的：能隔离时同样以隔离用户去列、去删，免得属主不同读写不了
+        pre: list[str] = []
         try:
-            p = runner([bin_, "session", "list", "--format", "json"], cwd=str(repo_dir), env=env,
+            from .pipelines.real.sandbox import helper_path, probe
+            if probe()[0]:
+                pre = [helper_path()]
+        except Exception:
+            pre = []
+        try:
+            p = runner([*pre, bin_, "session", "list", "--format", "json"], cwd=str(repo_dir), env=env,
                        stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
                        errors="replace", timeout=180)
             sessions = json.loads(p.stdout or "[]") if p.returncode == 0 else []
@@ -232,7 +277,7 @@ def clean_opencode_sessions(db, repo_dir: Path, days: int, now: float | None = N
                 out["skipped"] = "清理中途有任务开始"
                 break
             try:
-                r = runner([bin_, "session", "delete", str(s["id"])], cwd=str(repo_dir), env=env,
+                r = runner([*pre, bin_, "session", "delete", str(s["id"])], cwd=str(repo_dir), env=env,
                            stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
                            errors="replace", timeout=60)
                 if r.returncode == 0:
@@ -265,6 +310,7 @@ def run(settings, db, repo, now: float | None = None) -> dict:
     steps = [
         ("worktree", lambda: sweep_worktrees(db, repo)),
         ("产物", lambda: purge_artifacts(settings, db, _int_env("BOOKSMITH_KEEP_ARTIFACT_DAYS", 30), now)),
+        ("附件", lambda: purge_uploads(settings, db, _int_env("BOOKSMITH_KEEP_ARTIFACT_DAYS", 30), now)),
         ("分支", lambda: delete_old_branches(db, repo, _int_env("BOOKSMITH_KEEP_CANCELLED_BRANCH_DAYS", 30),
                                            _int_env("BOOKSMITH_KEEP_FAILED_BRANCH_DAYS", 60), now)),
         ("OpenCode 会话", lambda: clean_opencode_sessions(db, repo.repo, _int_env("BOOKSMITH_KEEP_SESSION_DAYS", 30), now)),
@@ -274,11 +320,11 @@ def run(settings, db, repo, now: float | None = None) -> dict:
             stats.update(fn())
         except Exception:
             log.exception("定期清理「%s」出错", name)
-    freed = sum(int(stats.get(k) or 0) for k in ("worktree_bytes", "artifact_bytes", "opencode_bytes"))
+    freed = sum(int(stats.get(k) or 0) for k in ("worktree_bytes", "artifact_bytes", "upload_bytes", "opencode_bytes"))
     stats["freed_bytes"] = freed
-    log.info("定期清理：PDF 产物 %s 个、事件日志 %s 个、worktree %s 个、分支 %s 个%s、OpenCode 会话 %s 个、"
+    log.info("定期清理：PDF 产物 %s 个、事件日志 %s 个、附件目录 %s 个、worktree %s 个、分支 %s 个%s、OpenCode 会话 %s 个、"
              "OpenCode 日志 %s 个，共腾出约 %s%s",
-             stats.get("artifacts", 0), stats.get("event_logs", 0), stats.get("worktrees", 0),
+             stats.get("artifacts", 0), stats.get("event_logs", 0), stats.get("uploads", 0), stats.get("worktrees", 0),
              stats.get("branches", 0),
              f"（{'、'.join(stats.get('branch_names') or [])}）" if stats.get("branch_names") else "",
              stats.get("sessions", 0), stats.get("opencode_logs", 0), _mb(freed),

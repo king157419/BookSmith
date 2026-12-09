@@ -630,9 +630,14 @@ def test_purge_old_artifacts_conservatively(admin_client: Client):
     assert not (logs / "opencode-01.jsonl").exists()
     for keep in (annotated_p, book_p, w_p, r_p):
         assert keep.exists()
-    # 下载被清理的产物：给 404 说明，不是 500
+    # 下载被清理的产物：410 加一句大白话，不是 500
     r = c.get(f"/tasks/{old_merged}/artifacts/{pdf}")
-    assert r.status_code == 404
+    assert r.status_code == 410 and "文件已过期清理" in r.text
+    # 任务页：已清理的显示「已清理」，不给点了报错的链接
+    page = c.get(f"/tasks/{old_merged}").text
+    assert "（已清理）" in page and f"/artifacts/{pdf}?download=1" not in page
+    api = c.get(f"/api/tasks/{old_merged}").json()
+    assert next(a for a in api["artifacts"] if a["id"] == pdf)["purged"] is True
 
 
 def test_delete_old_branches(admin_client: Client):

@@ -42,8 +42,12 @@ def git(args: list[str], cwd: Path | str, check: bool = True, timeout: int = 300
     env = dict(os.environ)
     env["GIT_TERMINAL_PROMPT"] = env.get("GIT_TERMINAL_PROMPT") or "0"
     env["LC_ALL"] = env.get("LC_ALL") or "C.UTF-8"
-    p = subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True, encoding="utf-8",
-                       errors="replace", env=env, timeout=timeout)
+    try:
+        p = subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", env=env, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        # 不让 TimeoutExpired 漏到调用方之外：worker 只认 RepoError 就能把任务落到「失败」
+        raise RepoError(f"git {' '.join(args[:3])} 超时（>{timeout}s），可能磁盘太慢或仓库被锁住") from None
     if check and p.returncode != 0:
         raise RepoError(f"git {' '.join(args)} 失败（{p.returncode}）：{(p.stderr or p.stdout).strip()}")
     return p
@@ -154,13 +158,121 @@ class BookRepo:
             try:
                 p = git(["merge", "--no-ff", "-m", message, branch], where, check=False)
                 if p.returncode != 0:
-                    git(["merge", "--abort"], where, check=False)
-                    raise RepoError("合并冲突，master 保持不变。请让智能体在分支上基于最新 master 重做，"
-                                    f"或手工解决。\n{(p.stdout + p.stderr).strip()}")
+                    out = (p.stdout + p.stderr).strip()
+                    conflicts = self._unmerged(where)
+                    if self._merge_in_progress(where):
+                        git(["merge", "--abort"], where, check=False)
+                    if conflicts:
+                        raise RepoError(
+                            f"合并冲突（{'、'.join(conflicts[:10])}），{self.base} 保持不变。"
+                            "多半是别的任务先合并、改了同一处。可以点「写意见继续修改」：流水线会先把最新的主干合进这个分支"
+                            "（冲突处以主干为准），再让智能体把这个任务的改动重新套上去；也可以手工解决。")
+                    hint = ""
+                    gd = self._git_dir(where)
+                    if ".lock" in out or "Unable to write index" in out or (gd and (gd / "index.lock").exists()):
+                        hint = "书稿仓库正被另一个 git 操作占用（锁文件还在），稍后再试；一直这样请管理员检查有没有残留的锁文件。"
+                    raise RepoError(f"合并没有完成（不是内容冲突），{self.base} 保持不变。{hint}\n{out}")
                 return git(["rev-parse", "HEAD"], where).stdout.strip()
             finally:
                 if temp is not None:
                     self._remove_worktree_dir(temp)
+
+    @staticmethod
+    def _unmerged(path: Path) -> list[str]:
+        p = git(["diff", "--name-only", "--diff-filter=U"], path, check=False)
+        return [x for x in p.stdout.splitlines() if x.strip()] if p.returncode == 0 else []
+
+    @staticmethod
+    def _git_dir(path: Path) -> Path | None:
+        p = git(["rev-parse", "--git-dir"], path, check=False)
+        if p.returncode != 0 or not p.stdout.strip():
+            return None
+        d = Path(p.stdout.strip())
+        return d if d.is_absolute() else Path(path) / d
+
+    def _merge_in_progress(self, path: Path) -> bool:
+        d = self._git_dir(path)
+        return bool(d and (d / "MERGE_HEAD").exists())
+
+    # ---------- 续做前把最新主干合进任务分支 ----------
+    def sync_with_base(self, path: Path | str) -> dict:
+        """把最新的基线分支合进任务分支（在任务自己的 worktree 里）。返回：
+        {"status": "uptodate" | "merged" | "resolved" | "failed", "conflicts": [...], "own_diff": str, "error": str}
+
+        冲突时的做法（取舍见 docs 与报告）：冲突的那几处以主干为准（-X theirs，主干是 theirs），
+        不冲突的改动照常保留，并把「本任务原来对这些文件的改动」作为 own_diff 返回，交给智能体重新套上去。
+        这样工作区里永远不会留下 <<<<<<< 冲突标记，也不需要智能体有 merge 权限。"""
+        path = Path(path)
+        with _lock:
+            if git(["merge-base", "--is-ancestor", self.base, "HEAD"], path, check=False).returncode == 0:
+                return {"status": "uptodate", "conflicts": [], "own_diff": "", "error": ""}
+            old_head = git(["rev-parse", "HEAD"], path).stdout.strip()
+            mb = git(["merge-base", "HEAD", self.base], path, check=False)
+            old_base = mb.stdout.strip() if mb.returncode == 0 else ""
+            msg = f"合并最新的 {self.base}（续做前由 BookSmith 自动合并）"
+            p = git(["merge", "--no-ff", "--no-edit", "-m", msg, self.base], path, check=False)
+            if p.returncode == 0:
+                return {"status": "merged", "conflicts": [], "own_diff": "", "error": ""}
+            conflicts = self._unmerged(path)
+            if self._merge_in_progress(path):
+                git(["merge", "--abort"], path, check=False)
+            if not conflicts:
+                return {"status": "failed", "conflicts": [], "own_diff": "",
+                        "error": (p.stderr or p.stdout).strip()[-800:]}
+            own_diff = ""
+            if old_base:
+                own_diff = git(["diff", "--no-color", old_base, old_head, "--", *conflicts], path, check=False).stdout
+            msg2 = f"合并最新的 {self.base}（有冲突：{'、'.join(conflicts[:5])}，冲突处以主干为准，由 BookSmith 自动处理）"
+            p = git(["merge", "--no-ff", "--no-edit", "-X", "theirs", "-m", msg2, self.base], path, check=False)
+            if p.returncode != 0:
+                # 一边删了、另一边改了这类 -X 解决不了的：一律取主干的样子（主干删了就删）
+                left = self._unmerged(path)
+                ok = bool(left)
+                for f in left:
+                    if git(["checkout", "--theirs", "--", f], path, check=False).returncode == 0:
+                        ok = git(["add", "--", f], path, check=False).returncode == 0 and ok
+                    else:
+                        ok = git(["rm", "-q", "--", f], path, check=False).returncode == 0 and ok
+                if not ok or self._unmerged(path) or \
+                        git(["commit", "-q", "--no-edit", "-m", msg2], path, check=False).returncode != 0:
+                    if self._merge_in_progress(path):
+                        git(["merge", "--abort"], path, check=False)
+                    return {"status": "failed", "conflicts": conflicts, "own_diff": own_diff,
+                            "error": (p.stderr or p.stdout).strip()[-800:]}
+            return {"status": "resolved", "conflicts": conflicts, "own_diff": own_diff, "error": ""}
+
+    # ---------- 被中断后重新领到的任务 ----------
+    def recover_worktree(self, path: Path | str, message: str) -> list[str]:
+        """清掉上次运行被杀留下的残留：worktree 自己的 *.lock、做了一半的合并；没提交的改动提交成一个
+        「被中断时的半成品」（message）。返回做了哪些事（给进度看）。只碰这个 worktree 自己的 git 目录。"""
+        path = Path(path)
+        done: list[str] = []
+        with _lock:
+            gd = self._git_dir(path)
+            if gd and gd.is_dir():
+                for lock in gd.glob("*.lock"):
+                    try:
+                        lock.unlink()
+                        done.append(f"删掉残留的锁文件 {lock.name}")
+                    except OSError:
+                        pass
+                if (gd / "MERGE_HEAD").exists():
+                    git(["merge", "--abort"], path, check=False)
+                    done.append("放弃上次做了一半的合并")
+                for d in ("rebase-merge", "rebase-apply"):
+                    if (gd / d).exists():
+                        git(["rebase", "--abort"], path, check=False)
+                        done.append("放弃上次做了一半的变基")
+            if git(["status", "--porcelain"], path, check=False).stdout.strip():
+                if self.commit_all(path, message):
+                    done.append("把没提交的半成品提交成一个「被中断时的半成品」")
+        return done
+
+    def worktree_ids(self) -> list[int]:
+        """worktrees 目录下按任务号命名的检出（_merge 等其他目录不算）。"""
+        if not self.worktrees.is_dir():
+            return []
+        return sorted(int(p.name) for p in self.worktrees.iterdir() if p.is_dir() and p.name.isdigit())
 
     def push(self) -> str:
         """推送 master 到 BOOK_GIT_REMOTE（远程名或 URL）。未配置时返回空串。"""

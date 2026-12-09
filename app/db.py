@@ -155,6 +155,14 @@ class DB:
         with self.conn() as c:
             c.execute("PRAGMA journal_mode=WAL")
             c.executescript(SCHEMA)
+            self._migrate_artifacts(c)
+
+    @staticmethod
+    def _migrate_artifacts(c: sqlite3.Connection) -> None:
+        """给老库补列（可重复执行，已有数据不动）：artifacts.purged_at = 文件被定期清理删掉的时间。"""
+        cols = {r[1] for r in c.execute("PRAGMA table_info(artifacts)").fetchall()}
+        if "purged_at" not in cols:
+            c.execute("ALTER TABLE artifacts ADD COLUMN purged_at TEXT")
 
     # ---------------- users ----------------
     def count_users(self) -> int:
@@ -354,14 +362,18 @@ class DB:
             return r["status"] if r else None
 
     def fail_interrupted(self) -> list[int]:
-        """启动时把上次没跑完的 running 任务标成失败（进程被杀/重启）。"""
+        """启动时把上次没跑完的 running 任务标成失败（进程被杀/重启）。
+        外部部署脚本若在容器停着时已把它们改回 queued，这里就查不到它们，worker 会接着跑（见 Worker._prepare_branch）。
+        标成失败的任务，worktree 里没提交的改动由 worker 空闲时的清理先提交到分支上（cleanup.sweep_worktrees）。"""
         with self.conn() as c:
+            c.execute("BEGIN IMMEDIATE")
             ids = [r[0] for r in c.execute("SELECT id FROM tasks WHERE status='running'").fetchall()]
             for tid in ids:
-                c.execute("UPDATE tasks SET status='failed', updated_at=? WHERE id=?", (now(), tid))
+                c.execute("UPDATE tasks SET status='failed', updated_at=? WHERE id=? AND status='running'", (now(), tid))
                 c.execute(
                     "INSERT INTO task_events(task_id,ts,step,level,message) VALUES(?,?,?,?,?)",
-                    (tid, now(), "worker", "error", "服务重启，任务被中断，请重新提交。"),
+                    (tid, now(), "worker", "error",
+                     "服务重启，任务被中断。已经做的改动会保留在分支上，可以写意见「继续修改」接着做，或重新提交。"),
                 )
             return ids
 
@@ -400,6 +412,50 @@ class DB:
         with self.conn() as c:
             r = c.execute("SELECT * FROM artifacts WHERE id=?", (artifact_id,)).fetchone()
             return dict(r) if r else None
+
+    def mark_artifact_purged(self, artifact_id: int) -> None:
+        with self.conn() as c:
+            c.execute("UPDATE artifacts SET purged_at=? WHERE id=? AND purged_at IS NULL", (now(), artifact_id))
+
+    def purgeable_artifacts(self, before: str, kinds: tuple[str, ...]) -> list[dict]:
+        """定期清理用：已结束（合并/取消/失败/打回）且 updated_at 早于 before 的任务里，还没清理过的这些种类的产物。
+        不包括：当前正式书稿那份全书 PDF（/book 页面在用）、还有未处理批注的 PDF。"""
+        latest = self.latest_book_pdf()
+        q = (f"SELECT a.*, t.status AS task_status FROM artifacts a JOIN tasks t ON t.id=a.task_id "
+             f"WHERE t.status IN ({','.join('?' * len(FINAL_STATUSES))}) AND t.updated_at<? "
+             f"AND a.purged_at IS NULL AND a.kind IN ({','.join('?' * len(kinds))}) "
+             "AND NOT EXISTS (SELECT 1 FROM annotations n WHERE n.artifact_id=a.id AND n.status='open') "
+             "ORDER BY a.id")
+        with self.conn() as c:
+            rows = [dict(r) for r in c.execute(q, (*FINAL_STATUSES, before, *kinds)).fetchall()]
+        return [r for r in rows if not latest or r["id"] != latest["id"]]
+
+    def finished_tasks_before(self, before: str) -> list[dict]:
+        """已结束且 updated_at 早于 before 的任务（只要 id、状态、时间、分支）。"""
+        with self.conn() as c:
+            rows = c.execute(
+                f"SELECT id, status, branch, parent_id, updated_at FROM tasks "
+                f"WHERE status IN ({','.join('?' * len(FINAL_STATUSES))}) AND updated_at<? ORDER BY id",
+                (*FINAL_STATUSES, before)).fetchall()
+            return [dict(r) for r in rows]
+
+    def tasks_on_branches(self) -> dict[str, list[dict]]:
+        """分支名 → 用这个分支的所有任务（打回 / 继续修改的子任务和父任务共用一个分支），按 id 升序。"""
+        with self.conn() as c:
+            rows = c.execute("SELECT id, status, branch, parent_id, updated_at FROM tasks "
+                             "WHERE branch IS NOT NULL AND branch<>'' ORDER BY id").fetchall()
+        out: dict[str, list[dict]] = {}
+        for r in rows:
+            out.setdefault(r["branch"], []).append(dict(r))
+        return out
+
+    def task_status_map(self, ids: list[int]) -> dict[int, str]:
+        if not ids:
+            return {}
+        with self.conn() as c:
+            rows = c.execute(f"SELECT id, status FROM tasks WHERE id IN ({','.join('?' * len(ids))})",
+                             tuple(ids)).fetchall()
+            return {r["id"]: r["status"] for r in rows}
 
     def latest_book_pdf(self) -> dict | None:
         """最近一次已合并任务产出的「全书.pdf」，当作当前正式书稿的样子。"""

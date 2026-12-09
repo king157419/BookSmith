@@ -14,6 +14,9 @@
 |                        |    | 在宿主机调试时可设成 `docker run --rm -v {workdir}:/book -w /book --user 1000:1000 -e HOME=/tmp booksmith-base` |
 | BOOKSMITH_PPTMASTER_DIR | /opt/ppt-master | PPT Master 仓库位置 |
 | BOOKSMITH_AGENT_TIMEOUT | 1800 | 单次 OpenCode 运行的超时（秒） |
+| BOOKSMITH_AGENT_IDLE_TIMEOUT | 300 | OpenCode 开始以后多久没有任何进展算挂住（秒） |
+| BOOKSMITH_AGENT_MIN_SECONDS | 300 | 离任务总时限不到这么多秒就不再开新会话 |
+| BOOKSMITH_TASK_TIMEOUT | 5400 | 整个任务（含编译）的总时限（秒），到点记为失败、保留分支 |
 | BOOKSMITH_BUILD_TIMEOUT | 1800 | 单次编译的超时（秒） |
 """
 from __future__ import annotations
@@ -311,6 +314,8 @@ DEFAULT_EXCLUDES = [
     ".opencode/", "_build/", "*.aux", "*.log", "*.toc", "*.out", "*.synctex.gz", "*.idx", "*.ind",
     "*.ilg", "*.fls", "*.fdb_latexmk", "*.xdv", "main.pdf", "exercises/**/*.pdf",
     "slides/**/*.pptx", "slides/**/*.pdf", "slides/**/_work/", "chapters/*/build/",
+    # Beamer / BibTeX / biblatex 的中间文件（课件和参考文献编译会留下）
+    "*.nav", "*.snm", "*.vrb", "*.bbl", "*.blg", "*.bcf", "*.run.xml", "*.lof", "*.lot",
 ]
 
 

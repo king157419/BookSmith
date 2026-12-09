@@ -161,6 +161,11 @@ def task_header(job: Job, what: str) -> str:
     if job.attachments_text:
         parts.append(job.attachments_text)
     parts.append(PLAN_RULE)
+    # worker 开工前做的事（见 Worker._prepare_branch）：上次被中断留下的半成品、把最新主干合进分支时的冲突
+    for key in ("resume_note", "merge_note"):
+        note = (t.get(key) or "").strip()
+        if note:
+            parts.append(note)
     fb = (t.get("feedback") or "").strip()
     if fb:
         parts.append("## 审核意见（这是打回后的继续修改，优先处理这些意见）\n"
@@ -184,18 +189,32 @@ def agent(job: Job, prompt: str, title: str, step: str, files: list[Path] | None
 
 
 # ---------------------------------------------------------------- 改动 → 受影响章
+# 改了这些就要全书编译：前言、附录、公共图片目录、参考文献、样式与顶层 .tex
+FULL_BUILD_DIRS = ("front/", "back/", "appendix/", "appendices/", "figs/", "figures/", "images/", "img/",
+                   "pics/", "bib/")
+FULL_BUILD_EXT = (".sty", ".cls", ".bib", ".bst")
+BOOK_ASSET_EXT = IMAGE_EXT | {".pdf", ".eps", ".svg"}
+# 这些目录不属于书稿正文（习题、课件有自己的流水线和编译方式）
+NOT_BOOK_DIRS = ("exercises/", "slides/", ".opencode/", "booksmith-fake/", "_build/")
+
+
 def affected_chapters(workdir: Path, base: str) -> tuple[list[int], bool]:
-    """返回（受影响的章号列表，是否需要全书编译）。"""
+    """返回（受影响的章号列表，是否需要全书编译）。
+    只改了附录、图片、.bib 等公共文件时也算有改动（要全书编译），不能当成"没有改动"。"""
     from .checks import changed_files
     chs: set[int] = set()
     full = False
     for st, p in changed_files(workdir, base):
         m = re.match(r"chapters/ch(\d+)/", p)
+        suffix = Path(p).suffix.lower()
         if m:
             chs.add(int(m.group(1)))
         elif p.startswith("ch4/"):
             chs.add(4)
-        elif p.startswith("front/") or p in ("main.tex",) or p.endswith(".sty"):
+        elif p.startswith(NOT_BOOK_DIRS):
+            continue
+        elif (p.startswith(FULL_BUILD_DIRS) or p == "main.tex" or suffix in FULL_BUILD_EXT
+              or ("/" not in p and suffix == ".tex") or suffix in BOOK_ASSET_EXT):
             full = True
     return sorted(chs), full
 

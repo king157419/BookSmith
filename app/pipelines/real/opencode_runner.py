@@ -17,6 +17,11 @@
   step_finish / error。step_finish.part 带 tokens{input,output,reasoning,cache{read,write}} 和 cost。
   tool_use 只在工具结束（completed / error）时发出。
 - 取消：每 0.5 秒查一次 ctx.cancelled()，杀整个进程组；总超时与"无事件"超时同样杀进程。
+  "无事件"判定（BOOKSMITH_AGENT_IDLE_TIMEOUT，默认 300 秒）开头和中途都生效；工具事件要等工具结束才发，
+  所以智能体自己跑编译时，_build/ 和 *.log 的修改时间也算"有进展"，不会把正在编译的会话误杀。
+- 任务总时限：ctx.deadline 到了就杀进程、抛 TaskTimedOut；剩下的时间不到 BOOKSMITH_AGENT_MIN_SECONDS
+  （默认 300 秒）时不再开新会话。免费模型没响应、中途挂住或超时都直接换下一个免费模型，不在坏模型上原地重试。
+- 没有提交人自己的模型、且 ctx.forbid_server_model 为真时（worker 总是这样设），直接报错，绝不用服务器 .env 里的 Key。
 - 原始事件流（已打码）存到 out_dir/logs/opencode-NN.jsonl，便于事后排查。
 - 联网检索（web_search=True，只给 maintain / newchapter）：TAVILY_API_KEY 同样写成隔离 HOME 下的 0600 文件，
   不进子进程环境；模型只能通过白名单里的 `python3 /app/scripts/websearch.py search|extract ...` 调用。
@@ -26,6 +31,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -37,7 +43,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from ..base import Ctx, PipelineCancelled
+from ..base import Ctx, PipelineCancelled, TaskTimedOut
 from .common import (DEFAULT_EXCLUDES, Usage, _kill_tree, add_secret, booksmith_home, data_dir,
                      ensure_excludes, env_path, int_env, mask, skills_dir, truncate)
 
@@ -67,6 +73,7 @@ class RunResult:
     seconds: float = 0.0
     attempts: int = 1
     no_response: bool = False            # 从启动到结束一个事件都没收到（模型服务没响应）
+    stalled: bool = False                # 被"没有进展"或单次超时杀掉（模型中途挂住、原地打转）
     events_path: Path | None = None
     edited_files: list[str] = field(default_factory=list)
 
@@ -78,12 +85,30 @@ DEFAULT_FREE_MODELS = ("opencode/deepseek-v4.1-flash-free", "opencode/glm-5.3-fl
 _FREE_PREF: dict = {"model": None, "until": 0.0}
 
 
-def free_models(first: str) -> list[str]:
+def opencode_home() -> Path:
+    """OpenCode 的隔离 HOME（会话库、auth.json 都在这下面）。"""
+    return env_path("BOOKSMITH_OPENCODE_HOME", data_dir() / "opencode").resolve()
+
+
+def auth_file_path(home: Path) -> Path:
+    return Path(home) / ".local" / "share" / "opencode" / "auth.json"
+
+
+def auth_marker_path(home: Path) -> Path:
+    return Path(home) / ".local" / "share" / "opencode" / "auth.owner.json"
+
+
+def refresh_hash(token) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest() if isinstance(token, str) and token else ""
+
+
+def free_models(first: str, prefer_recent: bool = True) -> list[str]:
+    """免费模型的尝试顺序。prefer_recent=False：成员明确选了 first，就先用它，只有它不行才换。"""
     env = os.environ.get("BOOKSMITH_FREE_MODELS", "").strip()
     pool = [m.strip() for m in env.split(",") if m.strip()] if env else list(DEFAULT_FREE_MODELS)
     order = [first] + [m for m in pool if m != first]
     pref = _FREE_PREF["model"]
-    if pref and time.time() < _FREE_PREF["until"] and pref in order:
+    if prefer_recent and pref and time.time() < _FREE_PREF["until"] and pref in order:
         order.remove(pref)
         order.insert(0, pref)
     return order
@@ -104,7 +129,11 @@ class OpenCodeRunner:
         self.oauth = self.cred if self.cred and self.cred.get("mode") in ("copilot", "chatgpt") else None
         self.free_queue: list[str] = []
         if self.cred and self.cred.get("mode") == "free" and not model:
-            self.free_queue = free_models(self.cred["model"])
+            # pinned：成员在新建任务时明确选了这个免费模型（free:<模型>），不被「最近能用的」悄悄换掉
+            self.free_queue = free_models(self.cred["model"], prefer_recent=not self.cred.get("pinned"))
+        if not self.cred and getattr(ctx, "forbid_server_model", False):
+            # 用户定的硬规矩：任何情况下都不用服务器上的 Key 给成员垫付
+            raise ValueError("没有可用的模型：提交人没有配置自己的模型，而服务器的 Key 不给任务用。")
         if self.cred:
             selected = model or (self.free_queue[0] if self.free_queue else self.cred["model"])
             self.base_url = self.cred.get("base_url", "") if self.cred.get("mode") == "key" else ""
@@ -135,11 +164,15 @@ class OpenCodeRunner:
             and self.base_url in ("", "https://api.deepseek.com")
         )
         self.bin = os.environ.get("BOOKSMITH_OPENCODE_BIN") or "opencode"
-        self.home = env_path("BOOKSMITH_OPENCODE_HOME", data_dir() / "opencode").resolve()
+        self.home = opencode_home()
         self.timeout = timeout or int_env("BOOKSMITH_AGENT_TIMEOUT", 1800)
-        self.idle_timeout = idle_timeout or int_env("BOOKSMITH_AGENT_IDLE_TIMEOUT", 600)
+        # 开始以后多久没有任何进展（事件、编译输出）就算挂住；开头和中途一样判
+        self.idle_timeout = idle_timeout or int_env("BOOKSMITH_AGENT_IDLE_TIMEOUT", 300)
         # 启动后多久一个事件都没有就算"模型没响应"（正常情况几秒到几十秒就有第一个事件）
         self.first_event_timeout = int_env("BOOKSMITH_AGENT_FIRST_EVENT_TIMEOUT", 180)
+        # 离任务总时限不到这么多秒时，不再开新的智能体会话
+        self.min_session_seconds = int_env("BOOKSMITH_AGENT_MIN_SECONDS", 300)
+        self.deadline = getattr(ctx, "deadline", None)
         self.web_search = web_search
         self.web_limit = web_limit or int_env("BOOKSMITH_WEBSEARCH_LIMIT", 25)
         perm = dict(permission or {})          # 追加的权限规则（OPENCODE_PERMISSION，覆盖配置里的同名项）
@@ -255,15 +288,25 @@ class OpenCodeRunner:
 
     # ------------------------------------------------------------ 账号登录的 auth.json
     def _auth_file(self) -> Path:
-        return self.home / ".local" / "share" / "opencode" / "auth.json"
+        return auth_file_path(self.home)
 
     def _write_auth(self) -> None:
-        """账号登录：只写这一个人的这一条；其他运行确保没有残留。"""
+        """账号登录：只写这一个人的这一条；其他运行确保没有残留。
+        旁边再写一个「这份 auth.json 属于谁」的标记（不含令牌，只有 refresh 的哈希）：
+        容器中途被杀时，worker 下次启动靠它把 OpenCode 轮换后的令牌存回原主（见 Worker.recover_leftover_auth）。"""
         f = self._auth_file()
+        marker = auth_marker_path(self.home)
         if f.exists() or f.is_symlink():
             f.unlink()
+        if marker.exists() or marker.is_symlink():
+            marker.unlink()
         if self.oauth:
             f.parent.mkdir(parents=True, exist_ok=True)
+            auth = self.oauth.get("auth") or {}
+            self._write_secret(marker, json.dumps({
+                "user_id": (self.ctx.task or {}).get("user_id"), "mode": self.oauth.get("mode"),
+                "provider": self.provider, "account": self.oauth.get("account") or "",
+                "account_id": auth.get("accountId") or "", "refresh_sha": refresh_hash(auth.get("refresh"))}))
             self._write_secret(f, json.dumps({self.provider: self.oauth["auth"]}))
 
     def _collect_auth(self) -> None:
@@ -286,8 +329,9 @@ class OpenCodeRunner:
                         except Exception as e:  # 存不回去：下次可能要重新登录
                             self.ctx.log("准备", f"保存刷新后的登录信息失败：{e}")
         finally:
-            if f.exists() or f.is_symlink():
-                f.unlink()
+            for p in (f, auth_marker_path(self.home)):
+                if p.exists() or p.is_symlink():
+                    p.unlink()
 
     def _write_search_key(self, home: Path) -> None:
         d = self._secret_dir(home)
@@ -376,6 +420,34 @@ class OpenCodeRunner:
             err = truncate(str(st.get("error", "")), 160)
             msg += f" —— 未执行：{err}"
         self._emit(step, mask(msg), "tool")
+
+    # ------------------------------------------------------------ 时限与进展
+    def _time_left(self) -> float | None:
+        return None if self.deadline is None else self.deadline - time.time()
+
+    def _deadline_passed(self) -> bool:
+        left = self._time_left()
+        return left is not None and left <= 0
+
+    def _workdir_activity(self) -> float:
+        """工作目录里编译相关文件最近一次被改的时间（_build/ 下和顶层的 .log/.aux/.pdf）。"""
+        newest = 0.0
+        try:
+            cands = list(self.workdir.glob("*.log")) + list(self.workdir.glob("*.aux")) + list(self.workdir.glob("*.pdf"))
+            build = self.workdir / "_build"
+            if build.is_dir():
+                for i, p in enumerate(build.rglob("*")):
+                    if i > 2000:
+                        break
+                    cands.append(p)
+            for p in cands:
+                try:
+                    newest = max(newest, p.stat().st_mtime)
+                except OSError:
+                    continue
+        except OSError:
+            pass
+        return newest
 
     # ------------------------------------------------------------ 单次运行
     def _run_once(self, prompt: str, title: str, files: list[Path], step: str, env: dict) -> RunResult:
@@ -480,24 +552,37 @@ class OpenCodeRunner:
         th_o.start()
         th_e.start()
         killed = None
+        last_probe = 0.0
         try:
             while proc.poll() is None:
                 if self.ctx.cancelled():
                     _kill_tree(proc)
+                    if self._deadline_passed():
+                        raise TaskTimedOut("任务总时限到了")
                     raise PipelineCancelled()
                 now = time.time()
+                if self._deadline_passed():
+                    _kill_tree(proc)
+                    raise TaskTimedOut("任务总时限到了")
                 if now - t0 > self.timeout:
                     killed = f"超时（>{self.timeout}s）"
+                    res.stalled = True
                     _kill_tree(proc)
                     break
                 if not got_event[0] and now - t0 > min(self.first_event_timeout, self.idle_timeout):
                     killed = f"{int(now - t0)}s 内模型没有任何响应"
                     _kill_tree(proc)
                     break
-                if now - last_event[0] > self.idle_timeout:
-                    killed = f"{self.idle_timeout}s 没有任何进展"
-                    _kill_tree(proc)
-                    break
+                if got_event[0] and now - last_event[0] > self.idle_timeout:
+                    # 工具事件要等工具结束才发：智能体自己在跑编译时看 _build/ 和日志有没有在动
+                    if now - last_probe > 15:
+                        last_probe = now
+                        last_event[0] = max(last_event[0], self._workdir_activity())
+                    if now - last_event[0] > self.idle_timeout:
+                        killed = f"{self.idle_timeout}s 没有任何进展"
+                        res.stalled = True
+                        _kill_tree(proc)
+                        break
                 time.sleep(0.5)
         finally:
             th_o.join(10)
@@ -532,9 +617,14 @@ class OpenCodeRunner:
         last: RunResult | None = None
         while True:
             attempt += 1
+            left = self._time_left()
+            if left is not None and left < self.min_session_seconds:
+                # 快到总时限了：开了新会话也做不完，直接按超时收尾
+                self._emit(step, f"离任务总时限只剩 {max(0, int(left))} 秒，不再开新的智能体会话", "warn")
+                raise TaskTimedOut("剩下的时间不够再开一个智能体会话")
             p = prompt
-            if attempt > 1 and last is not None:
-                p = (f"（这是第 {attempt} 次尝试。上一次会话中途出错：{truncate(last.error or '', 300)}。"
+            if last is not None:
+                p = (f"（这是接着上一次的新会话。上一次会话中途出错：{truncate(last.error or '', 300)}。"
                      "工作目录里可能已经有上一次留下的部分改动：先用 git status 和 git diff 看清现状，"
                      "在此基础上继续完成，不要重复已经做完的部分。）\n\n" + prompt)
             self.ctx.log(step, f"启动 OpenCode 会话（{self.model}，第 {attempt} 次）" if attempt > 1
@@ -554,10 +644,12 @@ class OpenCodeRunner:
                                f"/出{tk.get('output', 0):,}" + ("" if r.ok else f"；原因：{truncate(r.error or '', 200)}"))
             if r.ok and self.free_queue:
                 _FREE_PREF.update(model=self.model, until=time.time() + 1800)
-            # 模型一步都没走（没响应，或一开口就报服务器错误）：这个免费模型现在不可用，换下一个
-            if not r.ok and (r.no_response or r.steps == 0) and self._next_free_model(step):
+            # 免费模型一步都没走（没响应，或一开口就报服务器错误）、中途挂住或单次超时：
+            # 这个免费模型现在不好用，换下一个，不在它上面原地重试（总时长由任务总时限兜底）
+            if not r.ok and (r.no_response or r.steps == 0 or r.stalled) and self._next_free_model(step):
                 attempt -= 1          # 换模型不算一次重试
-                last = None
+                # 中途挂住的：工作目录里可能有半截改动，下一个模型的提示词要先交代清楚
+                last = r if (r.steps > 0 or r.tool_calls > 0) else None
                 continue
             if r.ok or attempt > retries:
                 return r

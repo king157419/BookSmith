@@ -63,7 +63,7 @@ class MaintainPipeline:
         if review_note:
             commit_all(ctx.workdir, f"agent: 维护 #{tid} 按审稿修改（流水线补提交）")
             chapters, full_needed = affected_chapters(ctx.workdir, job.base)
-        ctx.log("编译", "受影响的章：" + ("、".join(f"第 {c} 章" for c in chapters) or "无（只改了前言/符号表等）"))
+        ctx.log("编译", "受影响的章：" + ("、".join(f"第 {c} 章" for c in chapters) or "无（只改了前言、附录、图片、参考文献等公共文件，下面做全书编译）"))
         ch_results = build_and_fix(job, [{"chapter": c} for c in chapters],
                                    fix_prompt_head=fix_head, title=f"维护#{tid}") if chapters else []
         compile_ok = all(b.rc == 0 for b in ch_results)
